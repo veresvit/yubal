@@ -121,6 +121,10 @@ docker compose up -d
 
 > **Unraid?** Use the [community Docker template](https://github.com/SerpentDrago/UnraidDockerTemplates/tree/main/yubal) by [@SerpentDrago](https://github.com/SerpentDrago) ([unraid forum thread](https://forums.unraid.net/topic/197157-support-yubal-self-hosted-youtube-music-downloader/)).
 
+## HomeServer fork
+
+The HomeServer branch adds per-download and per-subscription recording selection and album editions. See the [release checks, TrueNAS migration, and rollback guide](docs/homeserver.md).
+
 ## ⚙️ Configuration
 
 | Variable                        | Description                                       | Default (Docker) |

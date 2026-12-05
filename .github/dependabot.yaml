@@ -1,11 +1,15 @@
 version: 2
 updates:
-  - package-ecosystem: "pip"
-    directory: "/packages/yubal"
+  - package-ecosystem: "uv"
+    directory: "/"
+    target-branch: "homeserver"
     schedule:
       interval: "daily"
     allow:
       - dependency-name: "yt-dlp"
+      - dependency-name: "yt-dlp-ejs"
+        dependency-type: "indirect"
+      - dependency-name: "deno"
     commit-message:
       prefix: "chore"
   - package-ecosystem: "docker"
