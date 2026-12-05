@@ -9,7 +9,14 @@ from urllib.parse import urlparse
 
 from yubal.client import YTMusicProtocol
 from yubal.exceptions import CancellationError, DownloadError, TrackParseError
-from yubal.lib.matching import find_best_album_match, find_track_by_fuzzy_title
+from yubal.lib.matching import (
+    extract_base_title,
+    find_best_album_match,
+    find_track_by_fuzzy_title,
+    match_artists,
+    match_title,
+    normalize_title,
+)
 from yubal.models.cancel import CancelToken
 from yubal.models.enums import (
     ContentKind,
@@ -733,6 +740,9 @@ class MetadataExtractorService:
             return None, SkipReason.NO_VIDEO_ID
 
         if video_type is None:
+            if self._exact_source and _parse_video_type(track) in (None, VideoType.UGC):
+                if metadata := self._match_source_upload(track):
+                    return metadata, None
             # UGC uploads, podcast episodes, types YouTube Music added after
             # this enum was written, and tracks where the API omits videoType
             # entirely. All have a valid videoId and play fine — only their
@@ -789,6 +799,50 @@ class MetadataExtractorService:
                 None,
             )
         return self._create_fallback_metadata(track, video_type), None
+
+    def _match_source_upload(self, track: PlaylistTrack) -> TrackMetadata | None:
+        """Find album metadata for an exact upload titled 'Artist - Track'."""
+        artist, separator, title = track.title.partition(" - ")
+        title = extract_base_title(normalize_title(title))
+        if not (separator and artist.strip() and title):
+            return None
+
+        lookup = track.model_copy(
+            update={"title": title, "artists": [Artist(name=artist.strip())]}
+        )
+        try:
+            match = self._search_for_album(lookup)
+            if not match:
+                return None
+            album = self._client.get_album(match.album_id)
+        except Exception as e:
+            logger.debug("Could not match source upload %s: %s", track.video_id, e)
+            return None
+
+        def matches_title(item: AlbumTrack) -> bool:
+            match = match_title(title, item.title)
+            return max(match.similarity, match.base_similarity) >= 90
+
+        # A search ID identifies the album track without duration-based guessing.
+        album_track = next(
+            (item for item in album.tracks if item.video_id == match.atv_video_id), None
+        )
+        if album_track is None:
+            # Search and album listings can use different IDs for the same song.
+            matches = [item for item in album.tracks if matches_title(item)]
+            if len(matches) != 1:
+                return None
+            album_track = matches[0]
+
+        artist_match = match_artists(
+            lookup.artists, album_track.artists or album.artists
+        )
+        if not matches_title(album_track) or artist_match.best_score < 90:
+            return None
+
+        return self._build_metadata_with_album_info(
+            track, album, _parse_video_type(track), None, album_track=album_track
+        )
 
     # ============================================================================
     # VIDEO TYPE VALIDATION - Ensure track is a supported format
@@ -1065,8 +1119,10 @@ class MetadataExtractorService:
         self,
         track: PlaylistTrack,
         album: Album,
-        video_type: VideoType,
+        video_type: VideoType | None,
         search_atv_id: str | None,
+        *,
+        album_track: AlbumTrack | None = None,
     ) -> TrackMetadata:
         """Build enriched track metadata using album information.
 
@@ -1085,13 +1141,15 @@ class MetadataExtractorService:
         Args:
             track: Original playlist track.
             album: Album containing the track.
-            video_type: Source video type (ATV or OMV).
+            video_type: Source video type, if recognized.
             search_atv_id: ATV video ID from search (if any).
+            album_track: Album track already confirmed by an exact-source lookup.
 
         Returns:
             Complete track metadata with album information.
         """
-        album_track = self._match_playlist_track_to_album(album, track)
+        if album_track is None:
+            album_track = self._match_playlist_track_to_album(album, track)
 
         # Use album track info if found, otherwise use original track info
         track_title = album_track.title if album_track else track.title
@@ -1099,13 +1157,14 @@ class MetadataExtractorService:
         track_number = album_track.track_number if album_track else None
 
         # Resolve video IDs
-        album_video_id = album_track.video_id if album_track else None
-        omv_id, atv_id = self._resolve_video_ids(
-            playlist_video_id=track.video_id,
-            album_video_id=album_video_id,
-            video_type=video_type,
-            search_atv_id=search_atv_id,
-        )
+        omv_id = atv_id = None
+        if video_type is not None and video_type in SUPPORTED_VIDEO_TYPES:
+            omv_id, atv_id = self._resolve_video_ids(
+                playlist_video_id=track.video_id,
+                album_video_id=album_track.video_id if album_track else None,
+                video_type=video_type,
+                search_atv_id=search_atv_id,
+            )
 
         return TrackMetadata(
             source_video_id=track.video_id,

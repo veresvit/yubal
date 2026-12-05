@@ -16,7 +16,14 @@ from yubal.models.enums import (
     VideoType,
 )
 from yubal.models.track import TrackMetadata
-from yubal.models.ytmusic import Album, Artist, Playlist, SearchResult, Thumbnail
+from yubal.models.ytmusic import (
+    Album,
+    AlbumTrack,
+    Artist,
+    Playlist,
+    SearchResult,
+    Thumbnail,
+)
 from yubal.services import MetadataExtractorService
 from yubal.services.extractor import (
     _format_artists,
@@ -145,6 +152,90 @@ class TestMetadataExtractorService:
         assert len(tracks) == 1
         assert tracks[0].source_video_id == "original"
         assert tracks[0].title == "Regular upload"
+
+    @pytest.mark.parametrize(
+        ("uploaded_title", "search_title", "album_title", "same_id", "expected_match"),
+        [
+            ("Test Song (Audio)", "Test Song", "Test Song", True, MatchResult.MATCHED),
+            (
+                "u + me = \u02c23 (Clean)",
+                "u + me = <3",
+                "u + me = <3",
+                False,
+                MatchResult.MATCHED,
+            ),
+            (
+                "Test Song [Clean]",
+                "Test Song",
+                "Other Song",
+                True,
+                MatchResult.UNOFFICIAL,
+            ),
+        ],
+    )
+    def test_source_upload_uses_only_confident_album_metadata(
+        self,
+        sample_playlist: Playlist,
+        sample_album: Album,
+        sample_album_track: AlbumTrack,
+        sample_search_result: SearchResult,
+        uploaded_title: str,
+        search_title: str,
+        album_title: str,
+        same_id: bool,
+        expected_match: MatchResult,
+    ) -> None:
+        upload = sample_playlist.tracks[0].model_copy(
+            update={
+                "video_id": "originalUpload",
+                "title": f"Artist One - {uploaded_title}",
+                "video_type": VideoType.UGC,
+                "artists": [Artist(name="Fan Channel")],
+                "album": None,
+                "duration_seconds": 200,
+            }
+        )
+        matched_track = sample_album_track.model_copy(update={"title": album_title})
+        same_duration_track = sample_album_track.model_copy(
+            update={
+                "video_id": "unrelated",
+                "title": "Unrelated track",
+                "duration_seconds": 200,
+                "track_number": 9,
+            },
+        )
+        client = MockYTMusicClient(
+            playlist=sample_playlist.model_copy(update={"tracks": [upload]}),
+            album=sample_album.model_copy(
+                update={"tracks": [matched_track, same_duration_track]}
+            ),
+            search_results=[
+                sample_search_result.model_copy(
+                    update={
+                        "title": search_title,
+                        "video_id": matched_track.video_id
+                        if same_id
+                        else "different_search_id",
+                    },
+                )
+            ],
+        )
+        service = MetadataExtractorService(
+            client, recording_selection=RecordingSelection.SOURCE
+        )
+        tracks = extract_all(
+            service, "https://music.youtube.com/playlist?list=PLsource"
+        )
+
+        assert len(tracks) == 1
+        track = tracks[0]
+        assert track.match_result == expected_match
+        assert track.source_video_id == track.video_id == "originalUpload"
+        assert track.duration_seconds == 200
+        if expected_match == MatchResult.MATCHED:
+            assert track.title == album_title
+            assert track.album == sample_album.title
+            assert track.track_number == matched_track.track_number
 
     def test_extract_all_convenience_method(
         self,
