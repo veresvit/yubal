@@ -6,6 +6,8 @@ from typing import TypedDict
 from uuid import UUID, uuid4
 
 from sqlmodel import Field, SQLModel
+from yubal.config import MAX_ALBUM_EDITION_LENGTH
+from yubal.models.enums import RecordingSelection
 
 
 class SubscriptionType(StrEnum):
@@ -22,6 +24,8 @@ class SubscriptionFields(TypedDict, total=False):
     name: str
     thumbnail_url: str | None
     last_synced_at: datetime
+    recording_selection: RecordingSelection
+    album_edition: str | None
 
 
 class Subscription(SQLModel, table=True):
@@ -35,6 +39,11 @@ class Subscription(SQLModel, table=True):
     name: str = Field(max_length=200)
     enabled: bool = Field(default=True)
     max_items: int | None = Field(default=None, ge=1, le=10000)
+    recording_selection: RecordingSelection = Field(
+        default=RecordingSelection.CANONICAL,
+        sa_column_kwargs={"server_default": RecordingSelection.CANONICAL.name},
+    )
+    album_edition: str | None = Field(default=None, max_length=MAX_ALBUM_EDITION_LENGTH)
     thumbnail_url: str | None = Field(default=None, max_length=2048)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_synced_at: datetime | None = Field(default=None)

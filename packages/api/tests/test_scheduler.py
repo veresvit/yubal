@@ -5,6 +5,9 @@ from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from yubal.models.enums import RecordingSelection
+from yubal_api.db.subscription import Subscription, SubscriptionType
+from yubal_api.domain.enums import JobSource
 from yubal_api.services.scheduler import Scheduler
 
 
@@ -14,6 +17,39 @@ def scheduler(mock_settings: MagicMock) -> Scheduler:
     subscription_service = MagicMock()
     job_executor = MagicMock()
     return Scheduler(subscription_service, job_executor, mock_settings)
+
+
+@pytest.mark.enable_socket
+@pytest.mark.asyncio
+async def test_all_sync_paths_queue_saved_recording_options(
+    mock_settings: MagicMock,
+) -> None:
+    subscription = Subscription(
+        type=SubscriptionType.PLAYLIST,
+        url="https://youtube.com/playlist?list=PLtest",
+        name="Test playlist",
+        max_items=8,
+        recording_selection=RecordingSelection.SOURCE,
+        album_edition="Clean",
+    )
+    service = MagicMock()
+    service.get.return_value = subscription
+    service.list.return_value = [subscription]
+    executor = MagicMock()
+    executor.create_and_start_job.return_value.id = "job-id"
+    scheduler = Scheduler(service, executor, mock_settings)
+
+    assert scheduler.sync_subscription(subscription.id) == "job-id"
+    assert scheduler.sync_all() == ["job-id"]
+    assert await scheduler._sync_all_enabled() == ["job-id"]
+
+    assert executor.create_and_start_job.call_count == 3
+    for call in executor.create_and_start_job.call_args_list:
+        assert call.args == (subscription.url, 8, JobSource.SCHEDULER, subscription.id)
+        assert call.kwargs == {
+            "recording_selection": RecordingSelection.SOURCE,
+            "album_edition": "Clean",
+        }
 
 
 class TestGetNextRunTime:

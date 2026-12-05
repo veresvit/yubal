@@ -10,7 +10,9 @@ from yubal import (
     PlaylistParseError,
     UnsupportedPlaylistError,
     UpstreamAPIError,
+    parse_playlist_id,
 )
+from yubal.models.enums import RecordingSelection
 
 from yubal_api.api.exceptions import (
     MetadataFetchError,
@@ -18,7 +20,10 @@ from yubal_api.api.exceptions import (
     SubscriptionNotFoundError,
 )
 from yubal_api.db.subscription import Subscription, SubscriptionFields, SubscriptionType
-from yubal_api.services.playlist_info_service import PlaylistInfoService
+from yubal_api.services.playlist_info_service import (
+    PlaylistInfoService,
+    PlaylistMetadata,
+)
 from yubal_api.services.protocols import SubscriptionRepository
 
 logger = logging.getLogger(__name__)
@@ -55,7 +60,14 @@ class SubscriptionService:
             raise SubscriptionNotFoundError(subscription_id)
         return sub
 
-    def create(self, url: str, max_items: int | None = None) -> Subscription:
+    def create(
+        self,
+        url: str,
+        max_items: int | None = None,
+        *,
+        recording_selection: RecordingSelection = RecordingSelection.CANONICAL,
+        album_edition: str | None = None,
+    ) -> Subscription:
         existing = self._repository.get_by_url(url)
         if existing is not None:
             raise SubscriptionConflictError(
@@ -65,17 +77,28 @@ class SubscriptionService:
 
         try:
             metadata = self._playlist_info.get_playlist_metadata(url)
-        except (
-            PlaylistNotFoundError,
-            AuthenticationRequiredError,
-            PlaylistParseError,
-            UnsupportedPlaylistError,
-            UpstreamAPIError,
-        ):
-            raise  # Known exceptions — propagate to exception handlers
+        except PlaylistParseError:
+            raise
         except Exception as e:
-            logger.warning("Unexpected error fetching metadata for %s: %s", url, e)
-            raise MetadataFetchError(str(e), upstream_error=type(e).__name__) from e
+            if recording_selection == RecordingSelection.SOURCE:
+                # The sync can fetch the exact playlist through regular YouTube.
+                # A successful sync fills in the optional title and artwork.
+                playlist_id = parse_playlist_id(url)
+                logger.info("Using playlist ID for source subscription metadata: %s", e)
+                metadata = PlaylistMetadata(title=playlist_id, thumbnail_url=None)
+            elif isinstance(
+                e,
+                (
+                    PlaylistNotFoundError,
+                    AuthenticationRequiredError,
+                    UnsupportedPlaylistError,
+                    UpstreamAPIError,
+                ),
+            ):
+                raise
+            else:
+                logger.warning("Unexpected error fetching metadata for %s: %s", url, e)
+                raise MetadataFetchError(str(e), upstream_error=type(e).__name__) from e
 
         subscription = Subscription(
             type=SubscriptionType.PLAYLIST,
@@ -84,6 +107,8 @@ class SubscriptionService:
             thumbnail_url=metadata.thumbnail_url,
             enabled=True,
             max_items=max_items,
+            recording_selection=recording_selection,
+            album_edition=album_edition,
             created_at=datetime.now(UTC),
         )
         return self._repository.create(subscription)

@@ -59,7 +59,12 @@ def create_subscription(
     service: SubscriptionServiceDep,
 ) -> SubscriptionResponse:
     """Create a new subscription."""
-    created = service.create(str(data.url), data.max_items)
+    created = service.create(
+        data.url,
+        data.max_items,
+        recording_selection=data.recording_selection,
+        album_edition=data.album_edition,
+    )
     return SubscriptionResponse.model_validate(created)
 
 

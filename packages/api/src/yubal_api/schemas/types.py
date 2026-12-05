@@ -3,7 +3,8 @@
 from datetime import UTC, datetime
 from typing import Annotated
 
-from pydantic import BeforeValidator
+from pydantic import AfterValidator, BeforeValidator, Field
+from yubal.config import MAX_ALBUM_EDITION_LENGTH, normalize_album_edition
 
 
 def _ensure_utc(v: datetime | None) -> datetime | None:
@@ -14,3 +15,9 @@ def _ensure_utc(v: datetime | None) -> datetime | None:
 
 
 UTCDateTime = Annotated[datetime, BeforeValidator(_ensure_utc)]
+
+AlbumEdition = Annotated[
+    str | None,
+    Field(max_length=MAX_ALBUM_EDITION_LENGTH),
+    AfterValidator(normalize_album_edition),
+]

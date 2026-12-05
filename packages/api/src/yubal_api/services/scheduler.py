@@ -117,6 +117,8 @@ class Scheduler:
                     subscription.max_items,
                     JobSource.SCHEDULER,
                     subscription.id,
+                    recording_selection=subscription.recording_selection,
+                    album_edition=subscription.album_edition,
                 )
                 if job is None:
                     logger.warning(

@@ -3,7 +3,20 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from yubal import AudioCodec, DownloadConfig
+import pytest
+from yubal import (
+    AudioCodec,
+    CancelToken,
+    DownloadConfig,
+    DownloadResult,
+    DownloadStatus,
+    PlaylistDownloadResult,
+    PlaylistInfo,
+    SkipReason,
+    TrackMetadata,
+)
+from yubal.models.enums import RecordingSelection
+from yubal.models.track import UnavailableTrack
 from yubal_api.services.sync_service import SyncService
 
 
@@ -65,3 +78,50 @@ class TestSyncServiceAudioQuality:
                 config = mock_create.call_args[0][0]
                 assert config.download.quality == 3
                 assert config.download.codec == AudioCodec(codec)
+
+
+@pytest.mark.parametrize(
+    ("mode", "success"),
+    [(RecordingSelection.CANONICAL, True), (RecordingSelection.SOURCE, False)],
+)
+def test_source_result_reports_unavailable_recordings_as_failure(
+    tmp_path: Path, mode: RecordingSelection, success: bool
+) -> None:
+    track = TrackMetadata(
+        source_video_id="abcdefghijk",
+        title="Track",
+        artists=["Artist"],
+        album="Album",
+        album_artists=["Artist"],
+    )
+    path = tmp_path / "Track.opus"
+    playlist = PlaylistDownloadResult(
+        playlist_info=PlaylistInfo(
+            playlist_id="PLtest",
+            unavailable_tracks=[UnavailableTrack(reason=SkipReason.REGION_UNAVAILABLE)],
+        ),
+        download_results=[
+            DownloadResult(
+                track=track, status=DownloadStatus.SUCCESS, output_path=path
+            ),
+            DownloadResult(track=track, status=DownloadStatus.FAILED, error="Missing"),
+        ],
+    )
+
+    with patch("yubal_api.services.sync_service.create_playlist_downloader") as create:
+        create.return_value.download_playlist.return_value = ()
+        create.return_value.get_result.return_value = playlist
+        result = SyncService(base_path=tmp_path, recording_selection=mode).run(
+            "https://youtube.com/playlist?list=PLtest", None, CancelToken()
+        )
+
+    assert result.success == success
+    assert result.download_stats is not None
+    assert result.download_stats.success == 1
+    assert result.download_stats.failed == 1
+    assert result.destination == str(tmp_path)
+    if mode == RecordingSelection.SOURCE:
+        assert (
+            result.error
+            == "Exact-source sync failed (1 unavailable, 1 download failures)"
+        )

@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 from yubal import AudioCodec, ContentKind, PhaseStats
+from yubal.models.enums import RecordingSelection
 
 from yubal_api.domain.enums import JobSource, JobStatus
 
@@ -33,6 +34,8 @@ class Job(BaseModel):
     url: str = Field(json_schema_extra={"format": "uri"})
     audio_format: AudioCodec = AudioCodec.OPUS
     max_items: int | None = None
+    recording_selection: RecordingSelection = RecordingSelection.CANONICAL
+    album_edition: str | None = None
     subscription_id: UUID | None = None
     source: JobSource = JobSource.MANUAL
     status: JobStatus = JobStatus.PENDING

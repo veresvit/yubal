@@ -23,7 +23,7 @@ from yubal import (
     TrackMetadata,
     create_playlist_downloader,
 )
-from yubal.models.enums import ContentKind
+from yubal.models.enums import ContentKind, RecordingSelection
 from yubal.models.results import get_audio_bitrate
 from yubal.models.track import PlaylistInfo
 from yubal.services.playlist_download_service import PlaylistDownloadService
@@ -277,6 +277,8 @@ class SyncService:
     download_ugc: bool = False
     cache_path: Path | None = None
     audio_quality: int = 0
+    recording_selection: RecordingSelection = RecordingSelection.CANONICAL
+    album_edition: str | None = None
     _codec: AudioCodec = field(init=False)
 
     def __post_init__(self) -> None:
@@ -321,6 +323,8 @@ class SyncService:
             download_ugc=self.download_ugc,
             cache_path=self.cache_path,
             audio_quality=self.audio_quality,
+            recording_selection=self.recording_selection,
+            album_edition=self.album_edition,
         )
         return workflow.execute()
 
@@ -353,6 +357,8 @@ class _SyncWorkflow:
     download_ugc: bool
     cache_path: Path | None
     audio_quality: int
+    recording_selection: RecordingSelection
+    album_edition: str | None
 
     # Workflow state
     content_info: ContentInfo | None = field(default=None, init=False)
@@ -403,6 +409,8 @@ class _SyncWorkflow:
                 ytmusic_lyrics_fallback=self.ytmusic_lyrics_fallback,
                 ascii_filenames=self.ascii_filenames,
                 download_ugc=self.download_ugc,
+                recording_selection=self.recording_selection,
+                album_edition=self.album_edition,
             ),
             generate_m3u=True,
             save_cover=True,
@@ -564,6 +572,20 @@ class _SyncWorkflow:
             )
 
         destination = self._determine_destination(result)
+        if self.recording_selection == RecordingSelection.SOURCE:
+            unavailable = len(result.playlist_info.unavailable_tracks)
+            failed = result.failed_count
+            if unavailable or failed:
+                return SyncResult(
+                    success=False,
+                    content_info=self.content_info,
+                    download_stats=result.download_stats,
+                    destination=destination,
+                    error=(
+                        f"Exact-source sync failed ({unavailable} unavailable, "
+                        f"{failed} download failures)"
+                    ),
+                )
 
         self._emit(ProgressStep.COMPLETED, f"Sync complete: {destination}", 100.0)
 

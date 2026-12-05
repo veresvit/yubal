@@ -9,6 +9,7 @@ from datetime import datetime
 from uuid import UUID
 
 from yubal import AudioCodec, PhaseStats
+from yubal.models.enums import RecordingSelection
 
 from yubal_api.domain.enums import JobSource, JobStatus
 from yubal_api.domain.job import ContentInfo, Job
@@ -69,6 +70,9 @@ class JobStore:
         max_items: int | None = None,
         source: JobSource = JobSource.MANUAL,
         subscription_id: UUID | None = None,
+        *,
+        recording_selection: RecordingSelection = RecordingSelection.CANONICAL,
+        album_edition: str | None = None,
     ) -> tuple[Job, bool] | None:
         """Create a new job.
 
@@ -81,6 +85,8 @@ class JobStore:
             max_items: Maximum number of items to download (None for all).
             source: Source of the job (manual API call or scheduler).
             subscription_id: Optional subscription that triggered this job.
+            recording_selection: Recording preference for this job.
+            album_edition: Optional album edition label for this job.
 
         Returns:
             Tuple of (job, should_start_immediately), or None if queue is full.
@@ -95,6 +101,8 @@ class JobStore:
                 url=url,
                 audio_format=audio_format,
                 max_items=max_items,
+                recording_selection=recording_selection,
+                album_edition=album_edition,
                 subscription_id=subscription_id,
                 source=source,
             )

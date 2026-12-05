@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from yubal import AudioCodec, CancelToken, cleanup_part_files
+from yubal.models.enums import RecordingSelection
 
 from yubal_api.domain.enums import JobSource, JobStatus, ProgressStep
 from yubal_api.domain.job import ContentInfo, Job
@@ -100,6 +101,9 @@ class JobExecutor:
         max_items: int | None = None,
         source: JobSource = JobSource.MANUAL,
         subscription_id: UUID | None = None,
+        *,
+        recording_selection: RecordingSelection = RecordingSelection.CANONICAL,
+        album_edition: str | None = None,
     ) -> Job | None:
         """Create a new job and start it if ready.
 
@@ -112,12 +116,20 @@ class JobExecutor:
             max_items: Maximum number of items to download (None for all).
             source: Source of the job (manual API call or scheduler).
             subscription_id: Optional subscription that triggered this job.
+            recording_selection: Recording preference for this job.
+            album_edition: Optional album edition label for this job.
 
         Returns:
             The created Job, or None if queue is full.
         """
         result = self._job_store.create(
-            url, self._audio_format, max_items, source, subscription_id
+            url,
+            self._audio_format,
+            max_items,
+            source,
+            subscription_id,
+            recording_selection=recording_selection,
+            album_edition=album_edition,
         )
         if result is None:
             return None
@@ -138,7 +150,7 @@ class JobExecutor:
             job: The job to start executing.
         """
         task = asyncio.create_task(
-            self._run_job(job.id, job.url, job.max_items, job.subscription_id),
+            self._run_job(job),
             name=f"job-{job.id[:8]}",  # Helpful for debugging
         )
         self._background_tasks.add(task)
@@ -176,14 +188,9 @@ class JobExecutor:
             token.cancel()
         return len(tokens)
 
-    async def _run_job(
-        self,
-        job_id: str,
-        url: str,
-        max_items: int | None = None,
-        subscription_id: UUID | None = None,
-    ) -> None:
+    async def _run_job(self, job: Job) -> None:
         """Background task that runs the sync operation."""
+        job_id = job.id
         cancel_token = CancelToken()
         self._cancel_tokens[job_id] = cancel_token
 
@@ -242,13 +249,15 @@ class JobExecutor:
                     self._download_ugc,
                     self._cache_path,
                     self._audio_quality,
+                    recording_selection=job.recording_selection,
+                    album_edition=job.album_edition,
                 )
                 result = await asyncio.to_thread(
                     sync_service.run,
-                    url,
+                    job.url,
                     on_progress,
                     cancel_token,
-                    max_items,
+                    job.max_items,
                 )
 
                 # Handle result (cancelled status already set by cancel_job API)
@@ -265,12 +274,12 @@ class JobExecutor:
                     # Update subscription metadata with latest info from YouTube Music
                     if (
                         self._subscription_service
-                        and subscription_id
+                        and job.subscription_id
                         and result.content_info
                         and result.content_info.title
                     ):
                         self._subscription_service.update(
-                            subscription_id,
+                            job.subscription_id,
                             {
                                 "name": result.content_info.title,
                                 "thumbnail_url": result.content_info.thumbnail_url,
@@ -279,7 +288,12 @@ class JobExecutor:
                 else:
                     error_msg = result.error or "Unknown error"
                     logger.error("Job %s failed: %s", job_id[:8], error_msg)
-                    self._job_store.transition(job_id, JobStatus.FAILED)
+                    self._job_store.transition(
+                        job_id,
+                        JobStatus.FAILED,
+                        content_info=result.content_info,
+                        download_stats=result.download_stats,
+                    )
 
         except TimeoutError:
             logger.warning(

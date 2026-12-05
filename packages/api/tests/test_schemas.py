@@ -1,7 +1,37 @@
 """Tests for API schemas."""
 
 import pytest
-from yubal_api.schemas.jobs import validate_youtube_music_url
+from pydantic import ValidationError
+from yubal.models.enums import RecordingSelection
+from yubal_api.schemas.jobs import CreateJobRequest, validate_youtube_music_url
+from yubal_api.schemas.subscriptions import SubscriptionCreate, SubscriptionUpdate
+
+
+@pytest.mark.parametrize("model", [CreateJobRequest, SubscriptionCreate])
+def test_recording_options_default_for_existing_requests(
+    model: type[CreateJobRequest] | type[SubscriptionCreate],
+) -> None:
+    request = model(url="https://youtube.com/watch?v=abcdefghijk")
+
+    assert request.recording_selection == RecordingSelection.CANONICAL
+    assert request.album_edition is None
+
+
+def test_rejects_invalid_recording_options() -> None:
+    url = "https://youtube.com/watch?v=abcdefghijk"
+    with pytest.raises(ValidationError, match="recording_selection"):
+        CreateJobRequest.model_validate({"url": url, "recording_selection": "auto"})
+    with pytest.raises(ValidationError, match="album_edition"):
+        CreateJobRequest(url=url, album_edition="x" * 81)
+    with pytest.raises(ValidationError, match="recording_selection"):
+        SubscriptionUpdate.model_validate({"recording_selection": None})
+
+
+def test_subscription_update_distinguishes_omission_from_null_edition() -> None:
+    assert SubscriptionUpdate().model_dump(exclude_unset=True) == {}
+    assert SubscriptionUpdate(album_edition=None).model_dump(exclude_unset=True) == {
+        "album_edition": None
+    }
 
 
 class TestValidateYouTubeMusicUrl:

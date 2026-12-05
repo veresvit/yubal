@@ -5,7 +5,9 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from requests.exceptions import ConnectionError
 from yubal import PlaylistNotFoundError, UpstreamAPIError
+from yubal.models.enums import RecordingSelection
 from yubal_api.api.exceptions import (
     MetadataFetchError,
     SubscriptionConflictError,
@@ -73,6 +75,37 @@ class TestGet:
 
 
 class TestCreate:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PlaylistNotFoundError("PLordinary"),
+            ConnectionError("YouTube Music lookup unavailable"),
+            ValueError("Invalid metadata JSON"),
+        ],
+    )
+    def test_create_source_playlist_without_music_metadata(
+        self,
+        service: SubscriptionService,
+        mock_repo: MagicMock,
+        mock_playlist_info: MagicMock,
+        error: Exception,
+    ) -> None:
+        mock_repo.get_by_url.return_value = None
+        mock_playlist_info.get_playlist_metadata.side_effect = error
+        mock_repo.create.side_effect = lambda subscription: subscription
+
+        url = "https://www.youtube.com/playlist?list=PLordinary&si=example"
+        result = service.create(
+            url,
+            recording_selection=RecordingSelection.SOURCE,
+            album_edition="Clean",
+        )
+
+        assert result.url == url
+        assert result.name == "PLordinary"
+        assert result.recording_selection == RecordingSelection.SOURCE
+        assert result.album_edition == "Clean"
+
     def test_create_success(
         self,
         service: SubscriptionService,

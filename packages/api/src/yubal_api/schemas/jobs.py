@@ -4,8 +4,10 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, WithJsonSchema
 from yubal import is_supported_url
+from yubal.models.enums import RecordingSelection
 
 from yubal_api.domain.job import Job
+from yubal_api.schemas.types import AlbumEdition
 
 
 def validate_youtube_music_url(url: str) -> str:
@@ -47,6 +49,11 @@ class CreateJobRequest(BaseModel):
         le=10000,
         description="Maximum number of tracks to download",
     )
+    recording_selection: RecordingSelection = Field(
+        default_factory=lambda: RecordingSelection.CANONICAL,
+        description="Recording preference. Defaults to canonical.",
+    )
+    album_edition: AlbumEdition = None
 
 
 class JobsResponse(BaseModel):

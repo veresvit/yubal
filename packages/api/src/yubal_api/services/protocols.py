@@ -5,6 +5,7 @@ from typing import Protocol
 from uuid import UUID
 
 from yubal import AudioCodec, PhaseStats
+from yubal.models.enums import RecordingSelection
 
 from yubal_api.db.subscription import Subscription, SubscriptionFields, SubscriptionType
 from yubal_api.domain.enums import JobSource, JobStatus
@@ -27,6 +28,9 @@ class JobExecutionStore(Protocol):
         max_items: int | None = None,
         source: JobSource = JobSource.MANUAL,
         subscription_id: UUID | None = None,
+        *,
+        recording_selection: RecordingSelection = RecordingSelection.CANONICAL,
+        album_edition: str | None = None,
     ) -> tuple[Job, bool] | None:
         """Create a new job.
 
