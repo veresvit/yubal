@@ -4,6 +4,24 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from yubal.models.enums import RecordingSelection
+from yubal.utils.filename import clean_album_edition, clean_filename
+
+MAX_ALBUM_EDITION_LENGTH = 80
+
+
+def normalize_album_edition(edition: str | None) -> str | None:
+    """Validate a user-supplied album edition and normalize blank input."""
+    if edition is None or not (edition := edition.strip()):
+        return None
+    if len(edition) > MAX_ALBUM_EDITION_LENGTH:
+        raise ValueError(
+            f"Album edition must be at most {MAX_ALBUM_EDITION_LENGTH} characters"
+        )
+    if not clean_filename(edition).strip(" ."):
+        raise ValueError("Album edition must contain a usable name")
+    return edition
+
 
 class AudioCodec(StrEnum):
     """Supported audio output codecs."""
@@ -39,6 +57,8 @@ class DownloadConfig:
         ytmusic_lyrics_fallback: When fetch_lyrics is enabled, fall back to
             YouTube Music's lyrics if lrclib.net has no match.
         ascii_filenames: Transliterate unicode to ASCII in filenames.
+        recording_selection: Whether to use enriched IDs or the exact source ID.
+        album_edition: Optional edition for album folders and tags.
     """
 
     base_path: Path
@@ -49,6 +69,22 @@ class DownloadConfig:
     ytmusic_lyrics_fallback: bool = True
     ascii_filenames: bool = False
     download_ugc: bool = False
+    recording_selection: RecordingSelection = RecordingSelection.CANONICAL
+    album_edition: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "album_edition", normalize_album_edition(self.album_edition)
+        )
+
+    @property
+    def effective_album_edition(self) -> str | None:
+        """Return the sanitized edition to use for this download."""
+        if self.album_edition:
+            return clean_album_edition(self.album_edition)
+        if self.recording_selection == RecordingSelection.SOURCE:
+            return "Source"
+        return None
 
 
 @dataclass(frozen=True)

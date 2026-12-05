@@ -3,11 +3,51 @@
 import logging
 from pathlib import Path
 
-from mediafile import Image, MediaFile
+from mediafile import (
+    Image,
+    MediaField,
+    MediaFile,
+    MP3DescStorageStyle,
+    MP4StorageStyle,
+    StorageStyle,
+)
 
 from yubal.models.track import TrackMetadata
 
 logger = logging.getLogger(__name__)
+
+
+class _RecordingFile(MediaFile):
+    source_video_id = MediaField(
+        MP3DescStorageStyle("YUBAL_SOURCE_VIDEO_ID"),
+        MP4StorageStyle("----:com.apple.iTunes:YUBAL_SOURCE_VIDEO_ID"),
+        StorageStyle("YUBAL_SOURCE_VIDEO_ID"),
+    )
+    downloaded_video_id = MediaField(
+        MP3DescStorageStyle("YUBAL_DOWNLOADED_VIDEO_ID"),
+        MP4StorageStyle("----:com.apple.iTunes:YUBAL_DOWNLOADED_VIDEO_ID"),
+        StorageStyle("YUBAL_DOWNLOADED_VIDEO_ID"),
+    )
+
+
+def write_recording_ids(
+    path: Path, source_video_id: str, downloaded_video_id: str
+) -> None:
+    """Write provenance on the staged audio before it enters the library."""
+    audio = _RecordingFile(path)
+    if source_video_id:
+        audio.source_video_id = source_video_id
+    audio.downloaded_video_id = downloaded_video_id
+    audio.save()
+
+
+def read_downloaded_video_id(path: Path) -> str | None:
+    """Return a previously recorded video ID, or None for unverified files."""
+    try:
+        return _RecordingFile(path).downloaded_video_id or None
+    except Exception:
+        logger.debug("Could not read recording identity from %s", path, exc_info=True)
+        return None
 
 
 class AudioFileTaggingService:

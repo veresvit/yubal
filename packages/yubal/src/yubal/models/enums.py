@@ -3,6 +3,13 @@
 from enum import StrEnum
 
 
+class RecordingSelection(StrEnum):
+    """Which recording to download for each track."""
+
+    CANONICAL = "canonical"
+    SOURCE = "source"
+
+
 class VideoType(StrEnum):
     """YouTube Music video types.
 

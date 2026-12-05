@@ -3,13 +3,14 @@
 import logging
 from collections.abc import Iterator
 from contextlib import nullcontext
+from hashlib import blake2s
 from pathlib import Path
 
 from yubal.client import YTMusicClient, YTMusicProtocol
 from yubal.config import PlaylistDownloadConfig
-from yubal.exceptions import CancellationError
+from yubal.exceptions import CancellationError, DownloadError
 from yubal.models.cancel import CancelToken
-from yubal.models.enums import ContentKind, DownloadStatus
+from yubal.models.enums import ContentKind, DownloadStatus, RecordingSelection
 from yubal.models.progress import ExtractProgress, PlaylistProgress
 from yubal.models.results import (
     DownloadResult,
@@ -105,7 +106,10 @@ class PlaylistDownloadService:
 
         # Create services
         self._extractor = extractor or MetadataExtractorService(
-            client, download_ugc=config.download.download_ugc
+            client,
+            download_ugc=config.download.download_ugc,
+            recording_selection=config.download.recording_selection,
+            cookies_path=cookies_path,
         )
         self._downloader = downloader or DownloadService(
             config.download,
@@ -173,6 +177,7 @@ class PlaylistDownloadService:
         """
         # Check for cancellation before starting
         self._check_cancellation(cancel_token)
+        self._last_result = None
 
         # Log pipeline start
         logger.info(
@@ -180,6 +185,9 @@ class PlaylistDownloadService:
             extra={"header": "New Download"},
         )
         logger.info("URL: %s", url)
+        logger.info(
+            "Recording selection: %s", self._config.download.recording_selection
+        )
 
         cache_ctx = self._cache if self._cache is not None else nullcontext()
         with cache_ctx:
@@ -190,15 +198,25 @@ class PlaylistDownloadService:
             for progress, extract_progress in self._extract_phase(url, cancel_token):
                 if extract_progress.track is not None:
                     extracted_tracks.append(extract_progress.track)
-                    if self._cache is not None:
+                    if (
+                        self._cache is not None
+                        and self._config.download.recording_selection
+                        == RecordingSelection.CANONICAL
+                    ):
                         self._cache.add(extract_progress.track)
                 playlist_info = extract_progress.playlist_info
                 yield progress
 
             # Early exit if no tracks found
             if not extracted_tracks or not playlist_info:
+                if (
+                    self._config.download.recording_selection
+                    == RecordingSelection.SOURCE
+                ):
+                    raise DownloadError(
+                        f"No exact source tracks could be extracted from {url}"
+                    )
                 logger.warning("No tracks extracted, nothing to download")
-                self._last_result = None
                 return
 
             # Phase 2: Download tracks to disk
@@ -504,9 +522,20 @@ class PlaylistDownloadService:
             ArtifactPaths(),
         )
 
+        artifact_info = playlist_info
+        if edition := self._config.download.effective_album_edition:
+            title = playlist_info.title or "Untitled Playlist"
+            artifact_id = blake2s(
+                f"{playlist_info.playlist_id}\0{self._config.download.recording_selection}\0{edition}".encode(),
+                digest_size=4,
+            ).hexdigest()
+            artifact_info = playlist_info.model_copy(
+                update={"title": f"{title} ({edition})", "playlist_id": artifact_id}
+            )
+
         artifact_paths = self._composer.compose(
             self._config.download.base_path,
-            playlist_info,
+            artifact_info,
             results,
             generate_m3u=self._config.generate_m3u,
             save_cover=self._config.save_cover,

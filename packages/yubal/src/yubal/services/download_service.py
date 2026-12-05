@@ -1,11 +1,13 @@
 """Download service for YouTube Music tracks using yt-dlp."""
 
+import json
 import logging
 import os
 import shutil
 import tempfile
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -13,10 +15,15 @@ import yt_dlp
 from yt_dlp.utils import DownloadCancelled
 
 from yubal.client import YTMusicProtocol
-from yubal.config import DownloadConfig
+from yubal.config import AudioCodec, DownloadConfig
 from yubal.exceptions import CancellationError, DownloadError
 from yubal.models.cancel import CancelToken
-from yubal.models.enums import DownloadStatus, MatchResult, SkipReason
+from yubal.models.enums import (
+    DownloadStatus,
+    MatchResult,
+    RecordingSelection,
+    SkipReason,
+)
 from yubal.models.progress import DownloadProgress
 from yubal.models.results import DownloadResult
 from yubal.models.track import TrackMetadata
@@ -27,15 +34,66 @@ from yubal.services.lyrics import (
     LyricsServiceProtocol,
     YouTubeMusicLyricsFetcher,
 )
-from yubal.services.tagging_service import AudioFileTaggingService
+from yubal.services.tagging_service import (
+    AudioFileTaggingService,
+    read_downloaded_video_id,
+    write_recording_ids,
+)
 from yubal.utils.cover import fetch_cover
 from yubal.utils.filename import (
+    add_video_id_suffix,
     build_track_path,
     build_unmatched_track_path,
     build_unofficial_track_path,
 )
 
 logger = logging.getLogger(__name__)
+
+YOUTUBE_WATCH_URL = "https://www.youtube.com/watch?v={video_id}"
+YOUTUBE_PLAYLIST_URL = "https://www.youtube.com/playlist?list={playlist_id}"
+_AUDIO_SUFFIXES = {f".{codec.value}" for codec in AudioCodec}
+
+
+@contextmanager
+def _copy_cookies(cookies_path: Path | None) -> Iterator[Path | None]:
+    # yt-dlp writes its cookie jar back to cookiefile. Keep the original intact
+    # for ytmusicapi, which uses some entries yt-dlp would strip.
+    if not cookies_path or not cookies_path.exists():
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="yubal_cookies_") as temp_dir:
+        copy = Path(temp_dir) / "cookies.txt"
+        shutil.copyfile(cookies_path, copy)
+        yield copy
+
+
+def extract_source_info(
+    url: str,
+    cookies_path: Path | None,
+    *,
+    playlist: bool = False,
+    max_items: int | None = None,
+) -> dict[str, Any]:
+    """Read metadata from YouTube itself when exact source identity is required."""
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "noplaylist": not playlist,
+        "skip_download": True,
+    }
+    if playlist:
+        opts["extract_flat"] = "in_playlist"
+        opts["playlistend"] = max_items
+    try:
+        with _copy_cookies(cookies_path) as cookies:
+            if cookies:
+                opts["cookiefile"] = str(cookies)
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+    except Exception as e:
+        raise DownloadError(f"Could not read exact source {url}: {e}") from e
+    if not isinstance(info, dict):
+        raise DownloadError(f"No information was returned for exact source {url}")
+    return info
 
 
 # ============================================================================
@@ -145,8 +203,7 @@ class YTDLPDownloader:
                 "http": lambda n: min(2**n, 30),  # Cap at 30s
                 "fragment": lambda n: min(2**n, 30),
             },
-            # Fetch the EJS challenge solver. See issue #29 https://github.com/guillevc/yubal/issues/29
-            "remote_components": ["ejs:github"],
+            "noplaylist": True,
         }
 
         # Use cookies for age-restricted content, premium quality, etc.
@@ -200,19 +257,26 @@ class YTDLPDownloader:
         """
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Copy cookies to temp file to prevent yt-dlp from modifying the original.
-        # yt-dlp writes back its cookie jar to cookiefile, stripping entries
-        # needed by ytmusicapi (SID, HSID, SSID).
-        temp_cookies: Path | None = None
-        if self._cookies_path and self._cookies_path.exists():
-            fd, tmp = tempfile.mkstemp(suffix=".txt", prefix="yubal_cookies_")
-            os.close(fd)
-            temp_cookies = Path(tmp)
-            shutil.copy2(self._cookies_path, temp_cookies)
-
-        try:
+        with _copy_cookies(self._cookies_path) as temp_cookies:
             opts = self._build_yt_dlp_options(output_path, temp_cookies)
-            url = self.YOUTUBE_MUSIC_URL.format(video_id=video_id)
+            template = (
+                YOUTUBE_WATCH_URL
+                if self._config.recording_selection == RecordingSelection.SOURCE
+                else self.YOUTUBE_MUSIC_URL
+            )
+            url = template.format(video_id=video_id)
+
+            def require_requested_video(
+                info: dict[str, Any], *, incomplete: bool = False
+            ) -> str | None:
+                actual_id = info.get("id")
+                if (actual_id or not incomplete) and actual_id != video_id:
+                    raise DownloadError(
+                        f"Requested video {video_id}, but YouTube returned {actual_id}"
+                    )
+                return None
+
+            opts["match_filter"] = require_requested_video
 
             logger.debug("Downloading %s to %s", video_id, output_path)
 
@@ -246,6 +310,8 @@ class YTDLPDownloader:
                     self._cleanup_partial_downloads(output_path)
                     raise CancellationError("Download cancelled") from e
                 except (KeyboardInterrupt, SystemExit):
+                    raise
+                except DownloadError:
                     raise
                 except Exception as e:
                     error_msg = str(e)
@@ -298,10 +364,6 @@ class YTDLPDownloader:
                     # Other errors - fail immediately
                     logger.exception("Failed to download %s: %s", video_id, e)
                     raise DownloadError(f"Failed to download {video_id}: {e}") from e
-        finally:
-            if temp_cookies is not None:
-                temp_cookies.unlink(missing_ok=True)
-
         # Return actual path captured by hook, or fallback to expected path
         return self._resolve_output_path(actual_path, output_path)
 
@@ -389,6 +451,7 @@ class DownloadService:
                            YouTube Music's lyrics.
         """
         self._config = config
+        self._album_edition = config.effective_album_edition
         self._downloader = downloader or YTDLPDownloader(config, cookies_path)
         self._tagger = AudioFileTaggingService()
         self._lyrics_service: LyricsServiceProtocol | None = (
@@ -475,84 +538,158 @@ class DownloadService:
         track: TrackMetadata,
         cancel_token: CancelToken | None = None,
     ) -> DownloadResult:
-        """Download a single track with metadata tagging.
-
-        Download pipeline:
-        1. Build output path from track metadata
-        2. Skip if file already exists (no overwrite)
-        3. Select video ID (prefer ATV for audio quality)
-        4. Download audio using yt-dlp
-        5. Apply metadata tags (ID3/MP4) and embed cover art
-
-        Why skip existing: Prevents re-downloading tracks if the download is
-        interrupted and resumed. Users can manually delete files to re-download.
-
-        Args:
-            track: Track metadata.
-
-        Returns:
-            DownloadResult with status, path, and any error information.
-        """
-        output_path = self._build_output_path_for_track(track)
-
+        """Download and tag a recording, then publish it without replacing audio."""
         try:
             video_id = self._select_video_id_for_download(track)
-        except DownloadError as e:
-            logger.error("Track '%s' failed: %s", track.title, e)
-            return DownloadResult(
-                track=track,
-                status=DownloadStatus.FAILED,
-                error=str(e),
+            output_path = self._build_output_path_for_track(track, video_id)
+            expected = Path(f"{output_path}.{self._config.codec.value}")
+            self._check_album_directory(expected.parent, track)
+            destination, exists, recorded_id = self._resolve_destination(
+                expected, video_id
             )
+            if exists:
+                return self._skip_existing(destination, track, recorded_id)
 
-        # Skip existing files (with_suffix breaks on dots in filename)
-        expected = Path(f"{output_path}.{self._config.codec.value}")
-        if expected.exists():
-            logger.info(
-                "Skipped (%s): '%s'",
-                SkipReason.FILE_EXISTS.label,
-                expected,
-                extra={"status": "skipped", "file_path": str(expected)},
-            )
-            # Still fetch lyrics for existing files that don't have them yet
-            self._fetch_and_save_lyrics(expected, track)
-            return DownloadResult(
-                track=track,
-                status=DownloadStatus.SKIPPED,
-                output_path=expected,
-                video_id_used=video_id,
-                skip_reason=SkipReason.FILE_EXISTS,
-            )
+            tagged_track = track
+            if self._album_edition:
+                tagged_track = track.model_copy(
+                    update={"album": f"{track.album} ({self._album_edition})"}
+                )
 
-        try:
-            actual_path = self._downloader.download(video_id, output_path, cancel_token)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix=".yubal-", dir=destination.parent
+            ) as temp_dir:
+                staged_path = self._downloader.download(
+                    video_id, Path(temp_dir) / "track", cancel_token
+                )
+                if not staged_path.is_file():
+                    raise DownloadError(f"No audio was downloaded for video {video_id}")
 
-            # Tag the downloaded file with metadata
-            self._apply_metadata_tags(actual_path, track)
+                self._apply_metadata_tags(staged_path, tagged_track)
+                try:
+                    write_recording_ids(staged_path, track.source_video_id, video_id)
+                except Exception as e:
+                    raise DownloadError(
+                        f"Could not record provenance for video {video_id}: {e}"
+                    ) from e
 
-            # Fetch and save lyrics (non-fatal, logged at DEBUG)
-            self._fetch_and_save_lyrics(actual_path, track)
+                if cancel_token and cancel_token.is_cancelled:
+                    raise CancellationError("Download cancelled")
 
+                self._check_album_directory(destination.parent, track, Path(temp_dir))
+                # Another job may have filled the destination since preflight.
+                for _ in range(2):
+                    try:
+                        destination.hardlink_to(staged_path)
+                        break
+                    except FileExistsError:
+                        destination, exists, recorded_id = self._resolve_destination(
+                            expected, video_id
+                        )
+                        if exists:
+                            return self._skip_existing(destination, track, recorded_id)
+                else:
+                    raise DownloadError(
+                        f"Concurrent recording collision at '{destination}'"
+                    )
+
+            self._fetch_and_save_lyrics(destination, track)
             logger.info(
                 "Downloaded: '%s'",
-                actual_path,
-                extra={"status": "success", "file_path": str(actual_path)},
+                destination,
+                extra={"status": "success", "file_path": str(destination)},
             )
-
             return DownloadResult(
-                track=track,
+                track=tagged_track,
                 status=DownloadStatus.SUCCESS,
-                output_path=actual_path,
+                output_path=destination,
                 video_id_used=video_id,
             )
-        except DownloadError as e:
+        except (DownloadError, OSError) as e:
             logger.error("Track '%s' failed: %s", track.title, e)
             return DownloadResult(
-                track=track,
-                status=DownloadStatus.FAILED,
-                error=str(e),
-                video_id_used=video_id,
+                track=track, status=DownloadStatus.FAILED, error=str(e)
             )
+
+    def _check_album_directory(
+        self, directory: Path, track: TrackMetadata, staging: Path | None = None
+    ) -> None:
+        # A literal album title can match an explicitly suffixed edition. The
+        # default source mode already uses its own root.
+        if (
+            track.match_result != MatchResult.MATCHED
+            or not directory.name.endswith(")")
+            or (self._album_edition and self._config.album_edition is None)
+        ):
+            return
+
+        marker = directory / ".yubal-album-edition"
+        edition = self._config.album_edition
+        identity = json.dumps([track.album, edition]) if edition else "canonical"
+        error = f"Album edition collision in '{directory}'. Use another label."
+        if not marker.exists():
+            if (
+                edition
+                and directory.is_dir()
+                and any(
+                    item.suffix.lower() in _AUDIO_SUFFIXES and item.is_file()
+                    for item in directory.iterdir()
+                )
+            ):
+                raise DownloadError(error)
+            if staging is None:
+                return
+            claim = staging / marker.name
+            claim.write_text(identity, encoding="utf-8")
+            try:
+                marker.hardlink_to(claim)
+            except FileExistsError:
+                pass  # Another job established the album identity.
+        if marker.read_text(encoding="utf-8") != identity:
+            raise DownloadError(error)
+
+    def _resolve_destination(
+        self, expected: Path, video_id: str
+    ) -> tuple[Path, bool, str | None]:
+        """Resolve the base filename or its deterministic recording alternative."""
+        alternative = add_video_id_suffix(expected, video_id)
+        for candidate in (expected, alternative):
+            if not os.path.lexists(candidate):
+                return candidate, False, None
+            if not candidate.is_file():
+                continue
+            existing_id = read_downloaded_video_id(candidate)
+            if existing_id == video_id or (
+                existing_id is None
+                and candidate == expected
+                and not self._album_edition
+            ):
+                return candidate, True, existing_id
+
+        raise DownloadError(
+            f"Recording collision for video {video_id}: "
+            f"'{expected}' and '{alternative}' "
+            "contain different or unverified recordings"
+        )
+
+    def _skip_existing(
+        self, path: Path, track: TrackMetadata, recorded_id: str | None
+    ) -> DownloadResult:
+        logger.info(
+            "Skipped (%s): '%s'",
+            SkipReason.FILE_EXISTS.label,
+            path,
+            extra={"status": "skipped", "file_path": str(path)},
+        )
+        self._fetch_and_save_lyrics(path, track)
+        return DownloadResult(
+            track=track,
+            status=DownloadStatus.SKIPPED,
+            output_path=path,
+            video_id_used=recorded_id,
+            skip_reason=SkipReason.FILE_EXISTS,
+        )
 
     # ============================================================================
     # VIDEO ID SELECTION - Choose best video variant for download
@@ -578,6 +715,12 @@ class DownloadService:
         Raises:
             DownloadError: If no video ID is available for the track.
         """
+        if self._config.recording_selection == RecordingSelection.SOURCE:
+            if not track.source_video_id:
+                raise DownloadError(
+                    f"No source video ID available for track '{track.title}'"
+                )
+            return track.source_video_id
         video_id = track.video_id
         if not video_id:
             raise DownloadError(
@@ -589,7 +732,7 @@ class DownloadService:
     # PATH CONSTRUCTION - Build output paths from track metadata
     # ============================================================================
 
-    def _build_output_path_for_track(self, track: TrackMetadata) -> Path:
+    def _build_output_path_for_track(self, track: TrackMetadata, video_id: str) -> Path:
         """Build output path for a track using organized directory structure.
 
         Matched tracks use: base_path/Artist/YEAR - Album/NN - Title
@@ -603,32 +746,42 @@ class DownloadService:
         Returns:
             Output path (without extension, yt-dlp adds it during download).
         """
+        base = self._config.base_path
+        if (
+            self._config.recording_selection == RecordingSelection.SOURCE
+            and not self._config.album_edition
+        ):
+            base /= "_Source"
+
         match track.match_result:
             case MatchResult.UNMATCHED:
                 return build_unmatched_track_path(
-                    base=self._config.base_path,
+                    base=base,
                     artist=track.primary_album_artist,
                     title=track.title,
-                    video_id=track.video_id or "unknown",
+                    video_id=video_id,
                     ascii_filenames=self._config.ascii_filenames,
+                    album_edition=self._album_edition,
                 )
             case MatchResult.UNOFFICIAL:
                 return build_unofficial_track_path(
-                    base=self._config.base_path,
+                    base=base,
                     artist=track.primary_album_artist,
                     title=track.title,
-                    video_id=track.video_id or "unknown",
+                    video_id=video_id,
                     ascii_filenames=self._config.ascii_filenames,
+                    album_edition=self._album_edition,
                 )
             case MatchResult.MATCHED:
                 return build_track_path(
-                    base=self._config.base_path,
+                    base=base,
                     artist=track.primary_album_artist,
                     year=track.year,
                     album=track.album,
                     track_number=track.track_number,
                     title=track.title,
                     ascii_filenames=self._config.ascii_filenames,
+                    album_edition=self._album_edition,
                 )
 
     # ============================================================================
@@ -675,7 +828,11 @@ class DownloadService:
             path: Path to the audio file.
             track: Track metadata (must have duration_seconds).
         """
-        if not self._lyrics_service or not track.duration_seconds:
+        if (
+            self._album_edition
+            or not self._lyrics_service
+            or not track.duration_seconds
+        ):
             return
 
         # Skip if .lrc file already exists

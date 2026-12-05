@@ -1,23 +1,37 @@
 """Tests for download service."""
 
 import logging
+from base64 import b64decode
 from collections.abc import Iterator
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from mediafile import MediaFile
 from pydantic import ValidationError
-from yubal.config import AudioCodec, DownloadConfig
+from yubal.config import AudioCodec, DownloadConfig, PlaylistDownloadConfig
 from yubal.exceptions import CancellationError, DownloadError
 from yubal.models.cancel import CancelToken
-from yubal.models.enums import MatchResult, VideoType
+from yubal.models.enums import ContentKind, MatchResult, RecordingSelection, VideoType
 from yubal.models.track import TrackMetadata
+from yubal.models.ytmusic import Playlist, PlaylistTrack
+from yubal.services.cache import ExtractionCache
 from yubal.services.download_service import (
     DownloadResult,
     DownloadService,
     DownloadStatus,
     YTDLPDownloader,
+)
+from yubal.services.playlist_download_service import PlaylistDownloadService
+from yubal.services.tagging_service import _RecordingFile
+
+# 20 ms of silent Opus generated with FFmpeg's anullsrc.
+SILENT_OPUS = b64decode(
+    "T2dnUwACAAAAAAAAAACSIXhcAAAAAHx4b6QBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dT"
+    "AAAAAAAAAAAAAJIheFwBAAAATY0ULwE+T3B1c1RhZ3MNAAAATGF2ZjYzLjE2LjEwMAEA"
+    "AAAdAAAAZW5jb2Rlcj1MYXZjNjMuMjQuMTAwIGxpYm9wdXNPZ2dTAAT4BAAAAAAAAJIh"
+    "eFwCAAAA2ltDOwIDA/j//vj//g=="
 )
 
 
@@ -25,9 +39,7 @@ from yubal.services.download_service import (
 def _mock_network_calls() -> Iterator[None]:
     """Mock network calls to avoid slow HTTP requests in tests."""
     with (
-        patch(
-            "yubal.services.download_service.fetch_cover", return_value=b"fake cover"
-        ),
+        patch("yubal.services.download_service.fetch_cover", return_value=None),
         patch(
             "yubal.services.lyrics.httpx.get", return_value=MagicMock(status_code=404)
         ),
@@ -39,6 +51,7 @@ def _mock_network_calls() -> Iterator[None]:
 def sample_track() -> TrackMetadata:
     """Create a sample track for testing."""
     return TrackMetadata(
+        source_video_id="source123",
         omv_video_id="omv123",
         atv_video_id="atv456",
         title="Test Song",
@@ -99,10 +112,10 @@ class MockDownloader:
             raise DownloadError(f"Mock download failed for {video_id}")
         if cancel_token and cancel_token.is_cancelled:
             raise CancellationError("Download cancelled")
-        # Create an empty file to simulate download
+        # Use playable audio so real provenance and tags can be validated.
         output_path.parent.mkdir(parents=True, exist_ok=True)
         actual_path = output_path.with_suffix(".opus")
-        actual_path.touch()
+        actual_path.write_bytes(SILENT_OPUS)
         return actual_path
 
 
@@ -199,9 +212,8 @@ class TestDownloadService:
         mock_downloader = MockDownloader()
         service = DownloadService(download_config, mock_downloader)
 
-        service.download_track(sample_track)
-
-        _, output_path = mock_downloader.downloads[0]
+        result = service.download_track(sample_track)
+        output_path = result.output_path
         # Check path structure: base/Artist/YEAR - Album/NN - Title
         assert "Test Artist" in str(output_path)
         assert "2024 - Test Album" in str(output_path)
@@ -289,7 +301,7 @@ class TestDownloadService:
                     raise DownloadError(f"Failed: {video_id}")
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 actual_path = output_path.with_suffix(".opus")
-                actual_path.touch()
+                actual_path.write_bytes(SILENT_OPUS)
                 return actual_path
 
         downloader = SelectiveFailDownloader()
@@ -367,7 +379,7 @@ class TestDownloadService:
         result = service.download_track(track)
 
         assert result.status == DownloadStatus.SUCCESS
-        _, output_path = mock_downloader.downloads[0]
+        output_path = result.output_path
         assert "_Unmatched" in str(output_path)
         assert "Wiz Khalifa - Mercury Retrograde [omv123]" in str(output_path)
 
@@ -394,7 +406,7 @@ class TestDownloadService:
         result = service.download_track(track)
 
         assert result.status == DownloadStatus.SUCCESS
-        _, output_path = mock_downloader.downloads[0]
+        output_path = result.output_path
         assert "_Unofficial" in str(output_path)
         assert "Some User - User Upload [ugc123]" in str(output_path)
 
@@ -429,6 +441,299 @@ class TestDownloadService:
         call_args = mock_tag.call_args[0]
         assert call_args[1] == sample_track  # track metadata
         assert call_args[2] == b"cover data"  # cover bytes
+
+
+class TestRecordingSelection:
+    def test_backend_rejects_a_different_video_id(
+        self, download_config: DownloadConfig, tmp_path: Path
+    ) -> None:
+        downloader = YTDLPDownloader(
+            replace(download_config, recording_selection=RecordingSelection.SOURCE)
+        )
+        with patch("yt_dlp.YoutubeDL") as construct:
+            instance = construct.return_value.__enter__.return_value
+
+            def yt_download(urls: list[str]) -> None:
+                assert urls == ["https://www.youtube.com/watch?v=original"]
+                match_filter = construct.call_args.args[0]["match_filter"]
+                match_filter({"id": "substituted"})
+
+            instance.download = yt_download
+            with pytest.raises(
+                DownloadError, match=r"Requested video original.*substituted"
+            ):
+                downloader.download("original", tmp_path / "track")
+
+    def test_exact_recording_and_editions_coexist(
+        self, sample_track: TrackMetadata, download_config: DownloadConfig
+    ) -> None:
+        downloader = MockDownloader()
+        lyrics_service = MagicMock()
+        canonical = DownloadService(download_config, downloader).download_track(
+            sample_track
+        )
+        settings = replace(
+            download_config,
+            recording_selection=RecordingSelection.SOURCE,
+            album_edition=" Clean ",
+        )
+        source = DownloadService(settings, downloader, lyrics_service=lyrics_service)
+        clean = source.download_track(
+            sample_track.model_copy(update={"duration_seconds": 200})
+        )
+        assert canonical.output_path and clean.output_path
+        assert canonical.output_path.parent.name == "2024 - Test Album"
+        assert canonical.video_id_used == "atv456"
+        assert clean.output_path.parent.name == "2024 - Test Album (Clean)"
+        assert clean.video_id_used == "source123"
+        assert MediaFile(clean.output_path).album == "Test Album (Clean)"
+        assert _RecordingFile(clean.output_path).source_video_id == "source123"
+        assert _RecordingFile(canonical.output_path).downloaded_video_id == "atv456"
+        assert sample_track.album == "Test Album"
+        assert source.download_track(sample_track).video_id_used == "source123"
+        assert len(downloader.downloads) == 2
+        lyrics_service.fetch_lyrics.assert_not_called()
+
+    def test_missing_source_id_fails_without_falling_back(
+        self, sample_track: TrackMetadata, download_config: DownloadConfig
+    ) -> None:
+        downloader = MockDownloader()
+        service = DownloadService(
+            replace(download_config, recording_selection=RecordingSelection.SOURCE),
+            downloader,
+        )
+        missing = sample_track.model_copy(update={"source_video_id": ""})
+        result = service.download_track(missing)
+        assert result.status == DownloadStatus.FAILED
+        assert result.error and "No source video ID" in result.error
+        assert not downloader.downloads
+
+    def test_different_recording_uses_deterministic_path(
+        self, sample_track: TrackMetadata, download_config: DownloadConfig
+    ) -> None:
+        downloader = MockDownloader()
+        source = DownloadService(
+            replace(download_config, recording_selection=RecordingSelection.SOURCE),
+            downloader,
+        )
+        original = source.download_track(sample_track)
+        alternative = sample_track.model_copy(update={"source_video_id": "alt123"})
+        first = source.download_track(alternative)
+        repeated = source.download_track(alternative)
+        assert original.output_path and first.output_path
+        assert original.output_path.is_relative_to(
+            download_config.base_path / "_Source"
+        )
+        assert first.output_path == original.output_path.with_name(
+            "05 - Test Song [alt123].opus"
+        )
+        assert repeated.output_path == first.output_path
+        assert repeated.status == DownloadStatus.SKIPPED
+        assert len(downloader.downloads) == 2
+        assert _RecordingFile(original.output_path).downloaded_video_id == "source123"
+
+    def test_legacy_recording_is_unverified_and_preserved(
+        self, sample_track: TrackMetadata, download_config: DownloadConfig
+    ) -> None:
+        downloader = MockDownloader()
+        canonical = DownloadService(download_config, downloader)
+        legacy = (
+            download_config.base_path
+            / "Test Artist/2024 - Test Album/05 - Test Song.opus"
+        )
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(SILENT_OPUS)
+        skipped = canonical.download_track(sample_track)
+        assert skipped.status == DownloadStatus.SKIPPED
+        assert skipped.video_id_used is None
+        assert legacy.read_bytes() == SILENT_OPUS
+
+        source = DownloadService(
+            replace(download_config, recording_selection=RecordingSelection.SOURCE),
+            downloader,
+        )
+        legacy = (
+            download_config.base_path
+            / "_Source/Test Artist/2024 - Test Album (Source)"
+            / legacy.name
+        )
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(SILENT_OPUS)
+        first = source.download_track(sample_track)
+        assert (
+            first.output_path
+            and first.output_path.name == "05 - Test Song [source123].opus"
+        )
+        assert legacy.read_bytes() == SILENT_OPUS
+        assert source.download_track(sample_track).status == DownloadStatus.SKIPPED
+
+    @pytest.mark.parametrize("edition_first", [False, True])
+    def test_literal_canonical_album_and_explicit_edition_cannot_share_a_folder(
+        self,
+        sample_track: TrackMetadata,
+        download_config: DownloadConfig,
+        edition_first: bool,
+    ) -> None:
+        downloader = MockDownloader()
+        canonical = DownloadService(download_config, downloader)
+        edition = DownloadService(
+            replace(
+                download_config,
+                recording_selection=RecordingSelection.SOURCE,
+                album_edition="Clean",
+            ),
+            downloader,
+        )
+        literal = sample_track.model_copy(
+            update={"album": "Test Album (Clean)", "track_number": 6}
+        )
+        if edition_first:
+            assert edition.download_track(sample_track).status == DownloadStatus.SUCCESS
+            result = canonical.download_track(literal)
+            assert len(downloader.downloads) == 1
+        else:
+            legacy = (
+                download_config.base_path
+                / "Test Artist/2024 - Test Album (Clean)/06 - Test Song.opus"
+            )
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(SILENT_OPUS)
+            result = edition.download_track(sample_track)
+            assert not downloader.downloads
+            assert legacy.read_bytes() == SILENT_OPUS
+        assert result.status == DownloadStatus.FAILED
+        assert result.error and "Album edition collision" in result.error
+
+    def test_tagging_failure_does_not_publish_unverified_audio(
+        self, sample_track: TrackMetadata, download_config: DownloadConfig
+    ) -> None:
+        service = DownloadService(download_config, MockDownloader())
+        with patch(
+            "yubal.services.download_service.write_recording_ids",
+            side_effect=ValueError("Could not save tag"),
+        ):
+            result = service.download_track(sample_track)
+        assert result.status == DownloadStatus.FAILED
+        assert not list(download_config.base_path.rglob("*.opus"))
+        assert not list(download_config.base_path.rglob(".yubal-*"))
+
+    def test_existing_audio_wins_a_publication_race(
+        self, sample_track: TrackMetadata, download_config: DownloadConfig
+    ) -> None:
+        primary = (
+            download_config.base_path
+            / "_Source/Test Artist/2024 - Test Album (Source)/05 - Test Song.opus"
+        )
+
+        class DuringDownload(MockDownloader):
+            def download(
+                self,
+                video_id: str,
+                output_path: Path,
+                cancel_token: CancelToken | None = None,
+            ) -> Path:
+                primary.write_bytes(b"audio written by another job")
+                return super().download(video_id, output_path, cancel_token)
+
+        service = DownloadService(
+            replace(download_config, recording_selection=RecordingSelection.SOURCE),
+            DuringDownload(),
+        )
+        result = service.download_track(sample_track)
+        assert result.status == DownloadStatus.SUCCESS
+        assert result.output_path == primary.with_name(
+            "05 - Test Song [source123].opus"
+        )
+        assert primary.read_bytes() == b"audio written by another job"
+
+    @pytest.mark.parametrize("edition", ["../", " " * 2 + "a" * 81])
+    def test_rejects_unusable_labels(
+        self, download_config: DownloadConfig, edition: str
+    ) -> None:
+        with pytest.raises(ValueError, match="Album edition"):
+            replace(download_config, album_edition=edition)
+
+    def test_keeps_edition_suffix_when_album_name_is_long(
+        self, sample_track: TrackMetadata, download_config: DownloadConfig
+    ) -> None:
+        album = "海" * 120
+        track = sample_track.model_copy(update={"album": album})
+        service = DownloadService(
+            replace(download_config, album_edition="../../Clean / Live"),
+            MockDownloader(),
+        )
+        result = service.download_track(track)
+        assert result.output_path and result.output_path.is_relative_to(
+            download_config.base_path
+        )
+        assert result.output_path.parent.name.endswith("(Clean  Live)")
+        assert len(result.output_path.parent.name.encode()) <= 240
+        assert MediaFile(result.output_path).album == f"{album} (Clean  Live)"
+
+    def test_cached_metadata_and_playlists_remain_independent(
+        self,
+        sample_track: TrackMetadata,
+        download_config: DownloadConfig,
+        tmp_path: Path,
+    ) -> None:
+        client = MagicMock()
+        client.get_playlist.return_value = Playlist(
+            title="Recording choices",
+            tracks=[
+                PlaylistTrack(
+                    videoId=sample_track.source_video_id,
+                    title=sample_track.title,
+                    duration_seconds=200,
+                )
+            ],
+        )
+        cache_path = tmp_path / "cache"
+        with ExtractionCache(cache_path) as cache:
+            cache.add(sample_track)
+        downloader = MockDownloader()
+        results = []
+        for mode, edition in (
+            (RecordingSelection.CANONICAL, None),
+            (RecordingSelection.SOURCE, "Clean"),
+        ):
+            settings = replace(
+                download_config, recording_selection=mode, album_edition=edition
+            )
+            pipeline = PlaylistDownloadService(
+                PlaylistDownloadConfig(
+                    download=settings,
+                    cache_path=cache_path,
+                    save_cover=False,
+                    apply_replaygain=False,
+                ),
+                client=client,
+                downloader=DownloadService(settings, downloader),
+            )
+            result = pipeline.download_playlist_all(
+                "https://music.youtube.com/playlist?list=PLsample"
+            )
+            assert result and result.playlist_info.kind == ContentKind.PLAYLIST
+            results.append(result)
+        canonical, clean = results
+        assert (
+            canonical.m3u_path
+            and clean.m3u_path
+            and canonical.m3u_path != clean.m3u_path
+        )
+        assert (
+            "../Test Artist/2024 - Test Album/05 - Test Song.opus"
+            in canonical.m3u_path.read_text()
+        )
+        assert (
+            "../Test Artist/2024 - Test Album (Clean)/05 - Test Song.opus"
+            in clean.m3u_path.read_text()
+        )
+        assert [video_id for video_id, _ in downloader.downloads] == [
+            "atv456",
+            "source123",
+        ]
+        with ExtractionCache(cache_path) as cache:
+            assert cache.get("source123") == sample_track
 
 
 class TestLyricsFallback:

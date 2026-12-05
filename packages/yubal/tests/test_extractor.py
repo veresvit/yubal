@@ -1,13 +1,20 @@
 """Tests for MetadataExtractorService."""
 
 import logging
+from unittest.mock import patch
 
 import pytest
 from conftest import MockYTMusicClient
 from pydantic import ValidationError
-from yubal.exceptions import CancellationError
+from yubal.exceptions import CancellationError, DownloadError
 from yubal.models.cancel import CancelToken
-from yubal.models.enums import MatchResult, SkipReason, VideoType
+from yubal.models.enums import (
+    ContentKind,
+    MatchResult,
+    RecordingSelection,
+    SkipReason,
+    VideoType,
+)
 from yubal.models.track import TrackMetadata
 from yubal.models.ytmusic import Album, Artist, Playlist, SearchResult, Thumbnail
 from yubal.services import MetadataExtractorService
@@ -44,6 +51,100 @@ class TestMetadataExtractorService:
         assert progress_list[0].track is not None
         assert progress_list[0].track.title == "Test Song"
         assert mock_client.get_playlist_calls == ["PLtest123"]
+
+    def test_exact_playlist_entries_take_priority_over_music_results(
+        self, mock_client: MockYTMusicClient
+    ) -> None:
+        service = MetadataExtractorService(
+            mock_client, recording_selection=RecordingSelection.SOURCE
+        )
+        with patch(
+            "yubal.services.extractor.extract_source_info",
+            return_value={
+                "id": "PLtest123",
+                "entries": [
+                    {
+                        "id": "alternative",
+                        "title": "Original upload",
+                        "channel": "Artist",
+                    },
+                    {"title": "Private video"},
+                    {"id": "outside_limit", "title": "Another track"},
+                ],
+            },
+        ) as extract:
+            results = list(
+                service.extract(
+                    "https://www.youtube.com/playlist?list=PLtest123", max_items=2
+                )
+            )
+
+        assert len(results) == 1
+        assert results[0].track and results[0].track.source_video_id == "alternative"
+        assert results[0].track.match_result == MatchResult.UNOFFICIAL
+        playlist = results[0].playlist_info
+        assert playlist and playlist.kind == ContentKind.PLAYLIST
+        assert playlist.unavailable_tracks[0].title == "Private video"
+        extract.assert_called_once_with(
+            "https://www.youtube.com/playlist?list=PLtest123",
+            None,
+            playlist=True,
+            max_items=3,
+        )
+
+    def test_exact_music_playlist_keeps_unavailable_entry_in_prefix(
+        self, mock_client: MockYTMusicClient
+    ) -> None:
+        playlist = mock_client.get_playlist("PLtest123")
+        mock_client._playlist = playlist.model_copy(
+            update={
+                "unavailable_tracks_raw": [
+                    {
+                        "position": 0,
+                        "title": "Unavailable track",
+                        "reason": SkipReason.REGION_UNAVAILABLE.value,
+                    },
+                ],
+            },
+        )
+        service = MetadataExtractorService(
+            mock_client, recording_selection=RecordingSelection.SOURCE
+        )
+        with pytest.raises(DownloadError, match="Unavailable track"):
+            list(
+                service.extract(
+                    "https://music.youtube.com/playlist?list=PLtest123", max_items=1
+                )
+            )
+
+    def test_original_single_track_when_music_returns_another_id(
+        self, mock_client: MockYTMusicClient
+    ) -> None:
+        service = MetadataExtractorService(
+            mock_client, recording_selection=RecordingSelection.SOURCE
+        )
+        with (
+            patch.object(
+                mock_client,
+                "get_track",
+                return_value=mock_client.get_playlist("PLtest123").tracks[0],
+            ),
+            patch(
+                "yubal.services.extractor.extract_source_info",
+                return_value={
+                    "id": "original",
+                    "title": "Regular upload",
+                    "channel": "Artist",
+                },
+            ) as extract,
+        ):
+            tracks = extract_all(service, "https://youtu.be/original?v=other")
+        extract.assert_called_once_with(
+            "https://www.youtube.com/watch?v=original", None
+        )
+        assert len(tracks) == 1
+        assert tracks[0].source_video_id == "original"
+        assert tracks[0].title == "Regular upload"
 
     def test_extract_all_convenience_method(
         self,

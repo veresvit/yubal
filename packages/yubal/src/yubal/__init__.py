@@ -50,6 +50,7 @@ from yubal.models.enums import (
     ContentKind,
     DownloadStatus,
     MatchResult,
+    RecordingSelection,
     SkipReason,
     VideoType,
 )
@@ -216,6 +217,7 @@ __all__ = [
     "PlaylistNotFoundError",
     "PlaylistParseError",
     "PlaylistProgress",
+    "RecordingSelection",
     "SkipReason",
     "TrackMetadata",
     "TrackNotFoundError",

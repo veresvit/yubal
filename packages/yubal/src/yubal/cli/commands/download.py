@@ -16,9 +16,14 @@ from yubal.cli.formatting import (
 )
 from yubal.cli.logging import setup_logging
 from yubal.cli.state import ExtractionState
-from yubal.config import AudioCodec, DownloadConfig, PlaylistDownloadConfig
+from yubal.config import (
+    AudioCodec,
+    DownloadConfig,
+    PlaylistDownloadConfig,
+    normalize_album_edition,
+)
 from yubal.exceptions import YubalError
-from yubal.models.enums import DownloadStatus
+from yubal.models.enums import DownloadStatus, RecordingSelection
 from yubal.services import PlaylistDownloadService
 from yubal.utils.url import is_single_track_url
 
@@ -51,6 +56,16 @@ def download_cmd(
     max_items: Annotated[
         int | None,
         typer.Option(help="Maximum number of tracks to download."),
+    ] = None,
+    recording_selection: Annotated[
+        RecordingSelection,
+        typer.Option(
+            help="Prefer official recordings or download the exact linked videos."
+        ),
+    ] = RecordingSelection.CANONICAL,
+    album_edition: Annotated[
+        str | None,
+        typer.Option(help="Optional album edition, such as Clean or Live."),
     ] = None,
     cookies: Annotated[
         Path | None,
@@ -106,6 +121,10 @@ def download_cmd(
     setup_logging(verbose=verbose, console=console)
 
     try:
+        try:
+            album_edition = normalize_album_edition(album_edition)
+        except ValueError as e:
+            raise typer.BadParameter(str(e), param_hint="--album-edition") from e
         # Detect single track URL and inform the user
         if is_single_track_url(url):
             console.print("[cyan]Detected single track[/cyan]")
@@ -117,6 +136,8 @@ def download_cmd(
                 quality=quality,
                 quiet=True,
                 ascii_filenames=ascii_filenames,
+                recording_selection=recording_selection,
+                album_edition=album_edition,
             ),
             generate_m3u=not no_m3u,
             save_cover=not no_cover,
@@ -216,6 +237,12 @@ def download_cmd(
             if final_result.cover_path:
                 console.print(f"    • Cover: {final_result.cover_path}")
 
+        if recording_selection == RecordingSelection.SOURCE and (
+            final_result.failed_count or final_result.playlist_info.unavailable_tracks
+        ):
+            raise typer.Exit(1)
+    except (typer.BadParameter, typer.Exit):
+        raise
     except YubalError as e:
         logger.error(str(e))
         console.print(f"[red]Error: {e}[/red]")

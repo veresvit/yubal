@@ -19,8 +19,8 @@ from yubal.exceptions import (
     UpstreamAPIError,
     YubalError,
 )
-from yubal.models.enums import SkipReason
-from yubal.models.ytmusic import Album, Playlist, PlaylistTrack, SearchResult
+from yubal.models.enums import SkipReason, VideoType
+from yubal.models.ytmusic import Album, AlbumRef, Playlist, PlaylistTrack, SearchResult
 from yubal.utils.cookies import cookies_to_ytmusic_auth
 
 logger = logging.getLogger(__name__)
@@ -139,6 +139,26 @@ class YTMusicClient:
         if not playlist_id or not playlist_id.strip():
             raise ValueError("playlist_id cannot be empty")
 
+        if playlist_id.startswith("MPRE"):
+            album = self.get_album(playlist_id)
+            return Playlist(
+                title=album.title,
+                thumbnails=album.thumbnails,
+                year=album.year,
+                author=album.artists[0] if album.artists else None,
+                tracks=[
+                    PlaylistTrack(
+                        videoId=track.video_id,
+                        videoType=VideoType.ATV,
+                        title=track.title,
+                        artists=track.artists or album.artists,
+                        album=AlbumRef(id=playlist_id, name=album.title),
+                        duration_seconds=track.duration_seconds,
+                    )
+                    for track in album.tracks
+                ],
+            )
+
         # Check for unsupported playlist prefixes before making API call
         self._check_playlist_type(playlist_id)
 
@@ -199,7 +219,7 @@ class YTMusicClient:
         valid_tracks: list[dict] = []
         unavailable_tracks: list[dict] = []
 
-        for track in raw_tracks:
+        for position, track in enumerate(raw_tracks):
             if not track:
                 continue
 
@@ -219,6 +239,7 @@ class YTMusicClient:
             if not video_id:
                 unavailable_tracks.append(
                     {
+                        "position": position,
                         "title": title,
                         "artists": artists,
                         "album": album_name,
@@ -228,6 +249,8 @@ class YTMusicClient:
             elif not is_available:
                 unavailable_tracks.append(
                     {
+                        "position": position,
+                        "video_id": video_id,
                         "title": title,
                         "artists": artists,
                         "album": album_name,
@@ -357,7 +380,10 @@ class YTMusicClient:
         if not tracks:
             raise TrackNotFoundError(f"Track not found: {video_id}")
 
-        track_data = self._normalize_watch_track(tracks[0])
+        track = next(
+            (track for track in tracks if track.get("videoId") == video_id), tracks[0]
+        )
+        track_data = self._normalize_watch_track(track)
         return PlaylistTrack.model_validate(track_data)
 
     def get_upload_year(self, video_id: str) -> str | None:
@@ -381,7 +407,7 @@ class YTMusicClient:
 
         try:
             data = self._ytm.get_song(video_id)
-        except (YTMusicError, KeyError, TypeError) as e:
+        except Exception as e:
             logger.debug("YT Music get_song failed for %s: %s", video_id, e)
             return None
 

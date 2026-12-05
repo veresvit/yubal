@@ -158,6 +158,16 @@ class TestIsSingleTrackUrl:
 class TestParsePlaylistId:
     """Tests for parse_playlist_id function."""
 
+    @pytest.mark.parametrize(
+        ("url", "expected_id"),
+        [
+            ("https://music.youtube.com/browse/VLPLoriginal", "PLoriginal"),
+            ("https://music.youtube.com/browse/MPREb_original", "MPREb_original"),
+        ],
+    )
+    def test_extracts_music_browse_ids(self, url: str, expected_id: str) -> None:
+        assert parse_playlist_id(url) == expected_id
+
     def test_extracts_from_full_url(self) -> None:
         """Should extract playlist ID from a full URL."""
         url = "https://music.youtube.com/playlist?list=PLtest123"

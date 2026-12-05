@@ -1,12 +1,12 @@
 """URL parsing utilities."""
 
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from yubal.exceptions import PlaylistParseError
 
-PLAYLIST_ID_PATTERN = re.compile(r"list=([A-Za-z0-9_-]+)")
-VIDEO_ID_PATTERN = re.compile(r"v=([A-Za-z0-9_-]+)")
+_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+_MUSIC_BROWSE_PATTERN = re.compile(r"/browse/(VL[A-Za-z0-9_-]+|MPRE[A-Za-z0-9_-]+)/?")
 
 # Path-based video ID patterns (youtu.be, shorts, live, embed)
 _PATH_VIDEO_ID_PATTERN = re.compile(r"^/(?:shorts|live|embed|e|v|vi)/([A-Za-z0-9_-]+)")
@@ -45,7 +45,7 @@ def _parse_video_id_from_path(url: str) -> str | None:
     if host == "youtu.be" and len(path) > 1:
         # Path is /VIDEO_ID — strip leading slash
         video_id = path.split("/")[1]
-        if re.fullmatch(r"[A-Za-z0-9_-]+", video_id):
+        if _ID_PATTERN.fullmatch(video_id):
             return video_id
         return None
 
@@ -71,8 +71,14 @@ def parse_playlist_id(url: str) -> str:
     """
     if not url or len(url) > MAX_URL_LENGTH:
         raise PlaylistParseError(f"Could not extract playlist ID from: {url}")
-    if match := PLAYLIST_ID_PATTERN.search(url):
-        return match.group(1)
+    parsed = urlparse(url)
+    if parsed.hostname in _YOUTUBE_HOSTS:
+        playlist_id = parse_qs(parsed.query).get("list", [""])[0]
+        if _ID_PATTERN.fullmatch(playlist_id):
+            return playlist_id
+    if parsed.hostname == "music.youtube.com":
+        if match := _MUSIC_BROWSE_PATTERN.fullmatch(parsed.path):
+            return match.group(1).removeprefix("VL")
     raise PlaylistParseError(f"Could not extract playlist ID from: {url}")
 
 
@@ -92,12 +98,14 @@ def parse_video_id(url: str) -> str | None:
     if not url or len(url) > MAX_URL_LENGTH:
         return None
 
-    # Extract video ID from v= parameter
-    if match := VIDEO_ID_PATTERN.search(url):
-        return match.group(1)
-
-    # Extract video ID from path-based URLs (youtu.be, shorts, live, embed)
-    return _parse_video_id_from_path(url)
+    if video_id := _parse_video_id_from_path(url):
+        return video_id
+    parsed = urlparse(url)
+    if parsed.hostname in _YOUTUBE_HOSTS and parsed.path.rstrip("/") == "/watch":
+        video_id = parse_qs(parsed.query).get("v", [""])[0]
+        if _ID_PATTERN.fullmatch(video_id):
+            return video_id
+    return None
 
 
 def is_single_track_url(url: str) -> bool:
@@ -126,19 +134,10 @@ def is_supported_url(url: str) -> bool:
 
     url = url.strip()
 
-    # Playlist URL (has list= parameter)
-    if PLAYLIST_ID_PATTERN.search(url):
+    try:
+        if parse_video_id(url):
+            return True
+        parse_playlist_id(url)
         return True
-    # Single track URL (has v= parameter without list=)
-    if VIDEO_ID_PATTERN.search(url):
-        return True
-    # Path-based video URL (youtu.be, shorts, live, embed)
-    if _parse_video_id_from_path(url):
-        return True
-    # Browse URL (album pages on music.youtube.com)
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
-    path = parsed.path or ""
-    if "/browse/" in path and host == "music.youtube.com":
-        return True
-    return False
+    except (PlaylistParseError, ValueError):
+        return False

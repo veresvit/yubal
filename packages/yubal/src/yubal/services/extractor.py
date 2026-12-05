@@ -3,16 +3,37 @@
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 from yubal.client import YTMusicProtocol
-from yubal.exceptions import CancellationError, TrackParseError
+from yubal.exceptions import CancellationError, DownloadError, TrackParseError
 from yubal.lib.matching import find_best_album_match, find_track_by_fuzzy_title
 from yubal.models.cancel import CancelToken
-from yubal.models.enums import ContentKind, MatchResult, SkipReason, VideoType
+from yubal.models.enums import (
+    ContentKind,
+    MatchResult,
+    RecordingSelection,
+    SkipReason,
+    VideoType,
+)
 from yubal.models.progress import ExtractProgress
 from yubal.models.track import PlaylistInfo, TrackMetadata, UnavailableTrack
-from yubal.models.ytmusic import Album, AlbumTrack, Artist, PlaylistTrack, Thumbnail
+from yubal.models.ytmusic import (
+    Album,
+    AlbumTrack,
+    Artist,
+    Playlist,
+    PlaylistTrack,
+    Thumbnail,
+)
 from yubal.services.cache import ExtractionCache
+from yubal.services.download_service import (
+    YOUTUBE_PLAYLIST_URL,
+    YOUTUBE_WATCH_URL,
+    extract_source_info,
+)
 from yubal.utils.url import parse_playlist_id, parse_video_id
 
 logger = logging.getLogger(__name__)
@@ -102,7 +123,14 @@ class MetadataExtractorService:
                    enriched album information
     """
 
-    def __init__(self, client: YTMusicProtocol, *, download_ugc: bool = False) -> None:
+    def __init__(
+        self,
+        client: YTMusicProtocol,
+        *,
+        download_ugc: bool = False,
+        recording_selection: RecordingSelection = RecordingSelection.CANONICAL,
+        cookies_path: Path | None = None,
+    ) -> None:
         """Initialize the service.
 
         Args:
@@ -112,7 +140,9 @@ class MetadataExtractorService:
                 from the API.
         """
         self._client = client
-        self._download_ugc = download_ugc
+        self._exact_source = recording_selection == RecordingSelection.SOURCE
+        self._download_ugc = download_ugc or self._exact_source
+        self._cookies_path = cookies_path
 
     # ============================================================================
     # PUBLIC API - Main entry points for metadata extraction
@@ -180,26 +210,37 @@ class MetadataExtractorService:
         # Check if this is a single track URL
         video_id = parse_video_id(url)
         if video_id:
-            yield from self._extract_single_track_as_progress(url)
+            yield from self._extract_single_track_as_progress(video_id)
             return
 
         # Playlist/album extraction
         playlist_id = parse_playlist_id(url)
         logger.debug("Extracting metadata for playlist: %s", playlist_id)
 
-        playlist = self._client.get_playlist(playlist_id)
+        flat_source = (
+            self._exact_source and urlparse(url).hostname != "music.youtube.com"
+        )
+        if flat_source:
+            playlist = self._get_source_playlist(playlist_id, max_items)
+        else:
+            playlist = self._client.get_playlist(playlist_id)
         self._check_cancellation(cancel_token)
         playlist_total = len(playlist.tracks) + playlist.unavailable_count
-        unavailable_count = playlist.unavailable_count
+        unavailable = playlist.unavailable_tracks_raw
 
         # Apply max_items limit if specified
         tracks = playlist.tracks
         limited = False
-        if max_items and max_items < len(playlist.tracks):
+        if self._exact_source and max_items and max_items < playlist_total:
+            unavailable = [
+                item for item in unavailable if item.get("position", 0) < max_items
+            ]
+            tracks = tracks[: max(0, max_items - len(unavailable))]
+            limited = True
+        elif max_items and max_items < len(playlist.tracks):
             logger.debug("Limiting to %d of %d tracks", max_items, playlist_total)
             tracks = tracks[:max_items]
-            # Don't report unavailable count when truncating (outside scope)
-            unavailable_count = 0
+            unavailable = []
             limited = True
 
         total = len(tracks)
@@ -207,31 +248,39 @@ class MetadataExtractorService:
             "Processing %d tracks (limited=%s, unavailable=%d)",
             total,
             limited,
-            unavailable_count,
+            len(unavailable),
         )
 
         # Classify content: determines if playlist is a complete album
         # (all tracks from one album) or a curated playlist (e.g., "Top songs")
-        kind = self._classify_playlist_as_album_or_playlist(
-            playlist_id, playlist.tracks
-        )
+        kind = ContentKind.PLAYLIST
+        if not (flat_source and limited) and not (self._exact_source and unavailable):
+            kind = self._classify_playlist_as_album_or_playlist(
+                playlist_id, playlist.tracks
+            )
         self._check_cancellation(cancel_token)
 
         # Convert raw unavailable track dicts to domain models
-        unavailable_tracks = [
+        unavailable_for_info = [
             UnavailableTrack(
+                source_video_id=raw.get("video_id"),
                 title=raw.get("title"),
                 artists=raw.get("artists", []),
                 album=raw.get("album"),
                 reason=SkipReason(raw["reason"]),
             )
-            for raw in playlist.unavailable_tracks_raw
+            for raw in unavailable
         ]
-
-        # Get unavailable tracks (only include when not limited)
-        unavailable_for_info: list[UnavailableTrack] = (
-            [] if limited else unavailable_tracks
-        )
+        if self._exact_source and not tracks:
+            details = ", ".join(
+                f"{item.title or item.source_video_id or 'unknown track'} "
+                f"({item.reason.label})"
+                for item in unavailable_for_info
+            )
+            message = f"No exact source tracks available in playlist {playlist_id}"
+            if details:
+                message += f": {details}"
+            raise DownloadError(message)
 
         playlist_info = PlaylistInfo(
             playlist_id=playlist_id,
@@ -253,7 +302,7 @@ class MetadataExtractorService:
 
             # Fast path: use cached metadata if available
             cached = cache.get(track.video_id) if cache else None
-            if cached is not None:
+            if cached is not None and cached.source_video_id == track.video_id:
                 logger.debug("Using cached metadata for '%s'", track.title)
                 extracted_count += 1
                 cached_count += 1
@@ -296,6 +345,15 @@ class MetadataExtractorService:
 
             # Skip tracks that return None with a skip reason
             if metadata is None and skip_reason is not None:
+                if self._exact_source:
+                    playlist_info.unavailable_tracks.append(
+                        UnavailableTrack(
+                            source_video_id=track.video_id or None,
+                            title=track.title,
+                            artists=[artist.name for artist in track.artists],
+                            reason=skip_reason,
+                        )
+                    )
                 skipped_by_reason[skip_reason] = (
                     skipped_by_reason.get(skip_reason, 0) + 1
                 )
@@ -388,7 +446,99 @@ class MetadataExtractorService:
                 detail,
             )
 
-    def _extract_single_track_as_progress(self, url: str) -> Iterator[ExtractProgress]:
+    def _get_source_playlist(self, playlist_id: str, max_items: int | None) -> Playlist:
+        # YouTube Music metadata is enrichment. Use YouTube's playlist itself to
+        # determine the source IDs and order of every submitted entry.
+        info = extract_source_info(
+            YOUTUBE_PLAYLIST_URL.format(playlist_id=playlist_id),
+            self._cookies_path,
+            playlist=True,
+            # One additional entry tells us whether an apparent album was truncated.
+            max_items=max_items + 1 if max_items else None,
+        )
+        entries = info.get("entries")
+        if entries is None or info.get("id") != playlist_id:
+            raise DownloadError(
+                f"YouTube did not return exact source playlist {playlist_id}"
+            )
+
+        try:
+            music = self._client.get_playlist(playlist_id)
+        except Exception as e:
+            logger.debug(
+                "Could not enrich playlist %s from YouTube Music: %s", playlist_id, e
+            )
+            music = Playlist(tracks=[])
+        music_tracks = {track.video_id: track for track in music.tracks}
+        tracks: list[PlaylistTrack] = []
+        unavailable: list[dict[str, Any]] = []
+        for position, entry in enumerate(entries):
+            if not entry or not (video_id := entry.get("id")):
+                unavailable.append(
+                    {
+                        "position": position,
+                        "title": entry.get("title") if entry else None,
+                        "reason": SkipReason.NO_VIDEO_ID.value,
+                    }
+                )
+                continue
+            tracks.append(
+                music_tracks.get(video_id) or self._source_track(entry, video_id)
+            )
+        return Playlist(
+            title=info.get("title") or music.title,
+            tracks=tracks,
+            thumbnails=music.thumbnails or self._source_thumbnails(info),
+            author=music.author,
+            unavailable_tracks=unavailable,
+        )
+
+    @staticmethod
+    def _source_thumbnails(info: dict[str, Any]) -> list[Thumbnail]:
+        if url := info.get("thumbnail"):
+            return [Thumbnail(url=url, width=0, height=0)]
+        return []
+
+    def _source_track(self, info: dict[str, Any], video_id: str) -> PlaylistTrack:
+        return PlaylistTrack(
+            videoId=video_id,
+            title=info.get("title") or video_id,
+            artists=[
+                Artist(
+                    name=info.get("artist")
+                    or info.get("uploader")
+                    or info.get("channel")
+                    or "Unknown Artist"
+                )
+            ],
+            thumbnails=self._source_thumbnails(info),
+            duration_seconds=int(info.get("duration") or 0),
+        )
+
+    def _get_single_track(self, video_id: str) -> PlaylistTrack:
+        if not self._exact_source:
+            return self._client.get_track(video_id)
+        try:
+            track = self._client.get_track(video_id)
+            if track.video_id == video_id:
+                return track
+        except Exception as e:
+            logger.debug(
+                "Could not enrich video %s from YouTube Music: %s", video_id, e
+            )
+
+        info = extract_source_info(
+            YOUTUBE_WATCH_URL.format(video_id=video_id), self._cookies_path
+        )
+        if info.get("id") != video_id:
+            raise DownloadError(
+                f"Requested video {video_id}, but YouTube returned {info.get('id')}"
+            )
+        return self._source_track(info, video_id)
+
+    def _extract_single_track_as_progress(
+        self, video_id: str
+    ) -> Iterator[ExtractProgress]:
         """Extract a single track and yield it as ExtractProgress.
 
         This is an internal helper that converts the single track extraction
@@ -396,28 +546,29 @@ class MetadataExtractorService:
         This allows `extract()` to handle all URL types uniformly.
 
         Args:
-            url: YouTube Music watch URL with video ID.
+            video_id: ID parsed from the submitted video URL.
 
         Yields:
             Single ExtractProgress with the track metadata or skip info.
             Always yields exactly one progress update.
 
         Raises:
-            TrackParseError: If URL doesn't contain a video ID.
             TrackNotFoundError: If track doesn't exist.
             UpstreamAPIError: If API requests fail.
         """
-        video_id = parse_video_id(url)
-        if not video_id:
-            raise TrackParseError(f"Could not extract video ID from: {url}")
-
         logger.debug("Extracting metadata for track: %s", video_id)
 
         # Fetch track using get_watch_playlist (same format as playlist tracks)
-        track = self._client.get_track(video_id)
+        track = self._get_single_track(video_id)
 
         # Process through existing single track extraction logic
-        metadata, skip_reason = self._extract_single_track(track)
+        try:
+            metadata, skip_reason = self._extract_single_track(track)
+        except Exception:
+            if not self._exact_source:
+                raise
+            logger.debug("Could not enrich video %s", video_id, exc_info=True)
+            metadata, skip_reason = self._create_unofficial_metadata(track), None
 
         # Create synthetic playlist info (needed even for skipped tracks)
         playlist_info = PlaylistInfo(
@@ -435,6 +586,11 @@ class MetadataExtractorService:
 
         # Yield progress with skip reason if skipped
         if metadata is None and skip_reason is not None:
+            if self._exact_source:
+                raise DownloadError(
+                    f"No exact source recording for video {video_id}: "
+                    f"{skip_reason.label}"
+                )
             logger.info("Track skipped: %s", skip_reason.label)
             if skip_reason == SkipReason.UGC:
                 logger.info(
@@ -573,6 +729,8 @@ class MetadataExtractorService:
             Exception: Search API failures propagate to the caller.
         """
         video_type = self._determine_video_type(track)
+        if not track.video_id and self._exact_source:
+            return None, SkipReason.NO_VIDEO_ID
 
         if video_type is None:
             # UGC uploads, podcast episodes, types YouTube Music added after
@@ -1035,14 +1193,18 @@ class MetadataExtractorService:
             omv_id = None
             atv_id = None
 
+        artists = [artist.name for artist in track.artists]
+        if self._exact_source and not any(artist.strip() for artist in artists):
+            artists = ["Unknown Artist"]
+
         return TrackMetadata(
             source_video_id=track.video_id,
             omv_video_id=omv_id,
             atv_video_id=atv_id,
             title=track.title,
-            artists=[a.name for a in track.artists],
+            artists=artists,
             album=track.album.name if track.album else track.title,
-            album_artists=[a.name for a in track.artists],
+            album_artists=artists,
             track_number=None,
             total_tracks=None,
             year=self._client.get_upload_year(track.video_id),

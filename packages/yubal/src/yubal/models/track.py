@@ -20,6 +20,7 @@ class UnavailableTrack(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    source_video_id: str | None = None
     title: str | None = None
     artists: list[str] = Field(default_factory=list)
     album: str | None = None

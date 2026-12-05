@@ -56,6 +56,19 @@ def clean_filename(s: str, *, ascii_filenames: bool = False) -> str:
     return sanitize_filename(s)
 
 
+def clean_album_edition(edition: str, *, ascii_filenames: bool = False) -> str:
+    """Clean an edition while reserving space for the album name."""
+    safe = clean_filename(edition, ascii_filenames=ascii_filenames).strip(" .")
+    return _truncate_utf8(safe, MAX_PATH_COMPONENT_BYTES // 2) or "Edition"
+
+
+def add_video_id_suffix(path: Path, video_id: str) -> Path:
+    """Add a recording identifier to an audio filename, retaining its extension."""
+    safe_id = clean_filename(video_id)
+    suffix = f" [{safe_id}]{path.suffix}"
+    return path.with_name(_limit_path_component_with_suffix(path.stem, suffix))
+
+
 def format_playlist_filename(
     playlist_name: str, playlist_id: str, *, ascii_filenames: bool = False
 ) -> str:
@@ -88,6 +101,7 @@ def build_track_path(
     title: str,
     *,
     ascii_filenames: bool = False,
+    album_edition: str | None = None,
 ) -> Path:
     """Build a filesystem path for a track following the convention.
 
@@ -102,6 +116,7 @@ def build_track_path(
         track_number: Track number (or None for unknown).
         title: Track title.
         ascii_filenames: If True, transliterate unicode to ASCII.
+        album_edition: Optional suffix for a different album edition.
 
     Returns:
         Full path to the track file (without extension).
@@ -124,7 +139,12 @@ def build_track_path(
 
     # Build album folder name
     album_folder = f"{year} - {safe_album}" if year else safe_album
-    album_folder = _limit_path_component(album_folder)
+    edition_suffix = (
+        f" ({clean_album_edition(album_edition, ascii_filenames=ascii_filenames)})"
+        if album_edition
+        else ""
+    )
+    album_folder = _limit_path_component_with_suffix(album_folder, edition_suffix)
 
     # Build track filename
     if track_number is not None:
@@ -181,6 +201,7 @@ def build_unmatched_track_path(
     video_id: str,
     *,
     ascii_filenames: bool = False,
+    album_edition: str | None = None,
 ) -> Path:
     """Build a filesystem path for an unmatched track.
 
@@ -207,7 +228,12 @@ def build_unmatched_track_path(
         PosixPath('/music/_Unmatched/Wiz Khalifa - Mercury Retrograde [-HJ0ZGkdlTk]')
     """
     return _build_flat_track_path(
-        base, "_Unmatched", artist, title, video_id, ascii_filenames=ascii_filenames
+        base,
+        _edition_folder("_Unmatched", album_edition, ascii_filenames),
+        artist,
+        title,
+        video_id,
+        ascii_filenames=ascii_filenames,
     )
 
 
@@ -218,6 +244,7 @@ def build_unofficial_track_path(
     video_id: str,
     *,
     ascii_filenames: bool = False,
+    album_edition: str | None = None,
 ) -> Path:
     """Build a filesystem path for an unofficial (UGC) track.
 
@@ -243,5 +270,17 @@ def build_unofficial_track_path(
         PosixPath('/music/_Unofficial/Some User - Cool Song [abc123]')
     """
     return _build_flat_track_path(
-        base, "_Unofficial", artist, title, video_id, ascii_filenames=ascii_filenames
+        base,
+        _edition_folder("_Unofficial", album_edition, ascii_filenames),
+        artist,
+        title,
+        video_id,
+        ascii_filenames=ascii_filenames,
     )
+
+
+def _edition_folder(folder: str, edition: str | None, ascii_filenames: bool) -> str:
+    if edition:
+        safe = clean_album_edition(edition, ascii_filenames=ascii_filenames)
+        return f"{folder} ({safe})"
+    return folder
