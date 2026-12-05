@@ -3,6 +3,7 @@ import {
   cancelJob as cancelJobApi,
   createJob,
   deleteJob as deleteJobApi,
+  type CreateJobRequest,
   type Job,
   type JobEvent,
 } from "@/api/jobs";
@@ -98,11 +99,16 @@ export function useJobsState() {
     };
   }, []);
 
-  const startJob = useCallback(async (url: string, maxItems?: number) => {
-    const result = await createJob(url, maxItems);
-    if (!result.success) {
+  const startJob = useCallback(async (request: CreateJobRequest) => {
+    try {
+      const result = await createJob(request);
+      if (result.success) return true;
       showErrorToast("Download failed", result.error);
+    } catch (error) {
+      console.error("Failed to create job:", error);
+      showErrorToast("Download failed", "Could not reach the server");
     }
+    return false;
   }, []);
 
   const cancelJob = useCallback(async (jobId: string) => {

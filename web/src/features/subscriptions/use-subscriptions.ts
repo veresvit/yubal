@@ -8,6 +8,8 @@ import {
   updateSubscription as updateSubscriptionApi,
   type SchedulerStatus,
   type Subscription,
+  type SubscriptionCreate,
+  type SubscriptionUpdate,
 } from "@/api/subscriptions";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { useCallback, useEffect, useState } from "react";
@@ -16,11 +18,11 @@ export interface UseSubscriptionsResult {
   subscriptions: Subscription[];
   schedulerStatus: SchedulerStatus | null;
   isLoading: boolean;
-  addSubscription: (url: string, maxItems?: number) => Promise<boolean>;
+  addSubscription: (request: SubscriptionCreate) => Promise<boolean>;
   updateSubscription: (
     id: string,
-    updates: { enabled?: boolean },
-  ) => Promise<void>;
+    updates: SubscriptionUpdate,
+  ) => Promise<boolean>;
   deleteSubscription: (id: string) => Promise<void>;
   syncSubscription: (id: string) => Promise<void>;
   syncAll: () => Promise<void>;
@@ -38,8 +40,8 @@ export function useSubscriptions(): UseSubscriptionsResult {
   }, []);
 
   const addSubscription = useCallback(
-    async (url: string, maxItems?: number): Promise<boolean> => {
-      const result = await addSubscriptionApi(url, maxItems);
+    async (request: SubscriptionCreate): Promise<boolean> => {
+      const result = await addSubscriptionApi(request);
       if (!result.success) {
         showErrorToast("Failed to add subscription", result.error);
         return false;
@@ -51,13 +53,18 @@ export function useSubscriptions(): UseSubscriptionsResult {
   );
 
   const updateSubscription = useCallback(
-    async (id: string, updates: { enabled?: boolean }) => {
-      const result = await updateSubscriptionApi(id, updates);
-      if (result === null) {
-        showErrorToast("Update failed", "Could not update subscription");
-        return;
+    async (id: string, updates: SubscriptionUpdate) => {
+      try {
+        const result = await updateSubscriptionApi(id, updates);
+        if (result !== null) {
+          await fetchSubscriptions();
+          return true;
+        }
+      } catch (error) {
+        console.error("Failed to update subscription:", error);
       }
-      await fetchSubscriptions();
+      showErrorToast("Update failed", "Could not update subscription");
+      return false;
     },
     [fetchSubscriptions],
   );

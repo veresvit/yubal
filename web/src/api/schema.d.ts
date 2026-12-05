@@ -21,6 +21,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Content Info
+         * @description Get metadata for a YouTube Music URL.
+         *
+         *     Returns title, artist, kind, track count, year, and thumbnail
+         *     from a single API call without running the full extraction pipeline.
+         */
+        get: operations["get_content_info_api_info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/jobs": {
         parameters: {
             query?: never;
@@ -440,6 +463,10 @@ export interface components {
              * @description Maximum number of tracks to download
              */
             max_items?: number | null;
+            /** @description Recording preference. Defaults to canonical. */
+            recording_selection?: components["schemas"]["RecordingSelection"];
+            /** Album Edition */
+            album_edition?: string | null;
         };
         /**
          * ErrorResponse
@@ -486,6 +513,13 @@ export interface components {
              * @default null
              */
             max_items: number | null;
+            /** @default canonical */
+            recording_selection: components["schemas"]["RecordingSelection"];
+            /**
+             * Album Edition
+             * @default null
+             */
+            album_edition: string | null;
             /**
              * Subscription Id
              * @default null
@@ -779,6 +813,12 @@ export interface components {
             };
         };
         /**
+         * RecordingSelection
+         * @description Which recording to download for each track.
+         * @enum {string}
+         */
+        RecordingSelection: "canonical" | "source";
+        /**
          * SchedulerStatus
          * @description Scheduler status response.
          */
@@ -827,6 +867,10 @@ export interface components {
             url: string;
             /** Max Items */
             max_items?: number | null;
+            /** @description Recording preference. Defaults to canonical. */
+            recording_selection?: components["schemas"]["RecordingSelection"];
+            /** Album Edition */
+            album_edition?: string | null;
         };
         /**
          * SubscriptionListResponse
@@ -858,6 +902,9 @@ export interface components {
             enabled: boolean;
             /** Max Items */
             max_items: number | null;
+            recording_selection: components["schemas"]["RecordingSelection"];
+            /** Album Edition */
+            album_edition: string | null;
             /**
              * Thumbnail Url
              * Format: uri
@@ -884,6 +931,10 @@ export interface components {
         SubscriptionUpdate: {
             /** Enabled */
             enabled?: boolean | null;
+            /** @description Recording preference. Omit to keep the current value. */
+            recording_selection?: components["schemas"]["RecordingSelection"];
+            /** Album Edition */
+            album_edition?: string | null;
         };
         /**
          * SyncResponse
@@ -999,6 +1050,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    get_content_info_api_info_get: {
+        parameters: {
+            query: {
+                /** @description YouTube Music URL (playlist, album, or track) */
+                url: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContentInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

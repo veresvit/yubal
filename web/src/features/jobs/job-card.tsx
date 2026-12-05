@@ -230,6 +230,15 @@ export function JobCard({ job, onCancel, onDelete }: Props) {
           ) : (
             <p className="text-muted truncate font-mono text-xs">{job.url}</p>
           )}
+          <p
+            className="text-muted mt-1 truncate text-xs"
+            title={job.album_edition ?? undefined}
+          >
+            {job.recording_selection === "source"
+              ? "Exact source"
+              : "Official recording preferred"}
+            {job.album_edition && ` · ${job.album_edition}`}
+          </p>
         </div>
 
         <a

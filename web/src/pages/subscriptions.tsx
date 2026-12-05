@@ -1,3 +1,7 @@
+import {
+  RecordingFields,
+  type RecordingOptions,
+} from "@/components/common/recording-fields";
 import { UrlInput } from "@/components/common/url-input";
 import { SubscriptionCard } from "@/features/subscriptions/subscription-card";
 import { SubscriptionsTable } from "@/features/subscriptions/subscriptions-table";
@@ -24,10 +28,17 @@ import {
 import { useState } from "react";
 
 const DEFAULT_MAX_ITEMS = 100;
+const DEFAULT_RECORDING_OPTIONS = {
+  recording_selection: "canonical",
+  album_edition: null,
+} satisfies RecordingOptions;
 
 export function SubscriptionsPage() {
   const [url, setUrl] = useState("");
   const [maxItems, setMaxItems] = useState(DEFAULT_MAX_ITEMS);
+  const [recordingOptions, setRecordingOptions] = useState<RecordingOptions>(
+    DEFAULT_RECORDING_OPTIONS,
+  );
   const [isAdding, setIsAdding] = useState(false);
   const {
     subscriptions,
@@ -48,11 +59,19 @@ export function SubscriptionsPage() {
   const handleAdd = async () => {
     if (!canAdd) return;
     setIsAdding(true);
-    const success = await addSubscription(url.trim(), maxItems);
-    if (success) {
-      setUrl("");
+    try {
+      const success = await addSubscription({
+        url: url.trim(),
+        max_items: maxItems,
+        ...recordingOptions,
+      });
+      if (success) {
+        setUrl("");
+        setRecordingOptions(DEFAULT_RECORDING_OPTIONS);
+      }
+    } finally {
+      setIsAdding(false);
     }
-    setIsAdding(false);
   };
 
   const handleToggleEnabled = async (id: string, enabled: boolean) => {
@@ -78,53 +97,61 @@ export function SubscriptionsPage() {
       <h1 className="text-foreground mb-6 text-2xl font-bold">My playlists</h1>
 
       {/* URL Input Section */}
-      <section className="mb-8 flex gap-2">
-        <div className="min-w-0 flex-1">
-          <UrlInput
-            value={url}
-            onChange={setUrl}
-            disabled={isAdding}
-            placeholder="Playlist URL to sync automatically"
-          />
-        </div>
-        <NumberField
-          className="w-24"
-          aria-label="Max tracks to sync per run"
-          value={maxItems}
-          onChange={(value) => {
-            if (!Number.isNaN(value) && value >= 1) setMaxItems(value);
-          }}
-          minValue={1}
-          maxValue={10000}
-        >
-          <InputGroup>
-            <InputGroup.Prefix>
-              <HashIcon className="text-muted h-4 w-4" />
-            </InputGroup.Prefix>
-            <InputGroup.Input
-              placeholder="Max"
-              className="w-full min-w-0 font-mono"
+      <section className="mb-8 flex flex-col gap-3">
+        <div className="flex gap-2">
+          <div className="min-w-0 flex-1">
+            <UrlInput
+              value={url}
+              onChange={setUrl}
+              disabled={isAdding}
+              placeholder="Playlist URL to sync automatically"
             />
-          </InputGroup>
-        </NumberField>
-        <Button
-          variant="primary"
-          className="shrink-0"
-          onPress={handleAdd}
-          isDisabled={!canAdd}
-          isPending={isAdding}
-        >
-          {({ isPending }) => (
-            <>
-              {isPending ? (
-                <Spinner color="current" size="sm" />
-              ) : (
-                <ZapIcon className="h-4 w-4" />
-              )}
-              Subscribe
-            </>
-          )}
-        </Button>
+          </div>
+          <NumberField
+            className="w-24"
+            aria-label="Max tracks to sync per run"
+            value={maxItems}
+            onChange={(value) => {
+              if (!Number.isNaN(value) && value >= 1) setMaxItems(value);
+            }}
+            minValue={1}
+            maxValue={10000}
+            isDisabled={isAdding}
+          >
+            <InputGroup>
+              <InputGroup.Prefix>
+                <HashIcon className="text-muted h-4 w-4" />
+              </InputGroup.Prefix>
+              <InputGroup.Input
+                placeholder="Max"
+                className="w-full min-w-0 font-mono"
+              />
+            </InputGroup>
+          </NumberField>
+          <Button
+            variant="primary"
+            className="shrink-0"
+            onPress={handleAdd}
+            isDisabled={!canAdd}
+            isPending={isAdding}
+          >
+            {({ isPending }) => (
+              <>
+                {isPending ? (
+                  <Spinner color="current" size="sm" />
+                ) : (
+                  <ZapIcon className="h-4 w-4" />
+                )}
+                Subscribe
+              </>
+            )}
+          </Button>
+        </div>
+        <RecordingFields
+          value={recordingOptions}
+          onChange={setRecordingOptions}
+          isDisabled={isAdding}
+        />
       </section>
 
       {/* Stats Cards */}
@@ -201,6 +228,7 @@ export function SubscriptionsPage() {
         isLoading={isLoading}
         isSchedulerEnabled={schedulerStatus?.enabled}
         onToggleEnabled={handleToggleEnabled}
+        onUpdateSettings={updateSubscription}
         onSync={syncSubscription}
         onDelete={deleteSubscription}
       />

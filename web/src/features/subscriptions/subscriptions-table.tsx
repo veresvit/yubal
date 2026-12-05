@@ -1,13 +1,25 @@
-import type { Subscription } from "@/api/subscriptions";
+import type { Subscription, SubscriptionUpdate } from "@/api/subscriptions";
+import {
+  RecordingFields,
+  type RecordingOptions,
+} from "@/components/common/recording-fields";
 import { useTimeAgo } from "@/hooks/use-time-ago";
-import { Button, EmptyState, Spinner, Switch, Table } from "@heroui/react";
+import {
+  Button,
+  EmptyState,
+  Modal,
+  Spinner,
+  Switch,
+  Table,
+} from "@heroui/react";
 import {
   InboxIcon,
   ListMusicIcon,
+  PencilIcon,
   RefreshCwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 
 type ColumnKey = "name" | "lastSynced" | "limit" | "enabled" | "actions";
 
@@ -28,15 +40,102 @@ type SubscriptionsTableProps = {
   isLoading?: boolean;
   isSchedulerEnabled?: boolean;
   onToggleEnabled: (id: string, enabled: boolean) => void;
+  onUpdateSettings: (
+    id: string,
+    updates: SubscriptionUpdate,
+  ) => Promise<boolean>;
   onSync: (id: string) => void;
   onDelete: (id: string) => void;
 };
+
+function EditRecordingSettings({
+  subscription,
+  onUpdateSettings,
+}: {
+  subscription: Subscription;
+  onUpdateSettings: SubscriptionsTableProps["onUpdateSettings"];
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [options, setOptions] = useState<RecordingOptions>({
+    recording_selection: subscription.recording_selection,
+    album_edition: subscription.album_edition,
+  });
+
+  const handleOpenChange = (open: boolean) => {
+    if (open) {
+      setOptions({
+        recording_selection: subscription.recording_selection,
+        album_edition: subscription.album_edition,
+      });
+    }
+    setIsOpen(open);
+  };
+
+  const handleSave = async () => {
+    setIsSaving(true);
+    try {
+      if (await onUpdateSettings(subscription.id, options)) setIsOpen(false);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <Modal isOpen={isOpen} onOpenChange={handleOpenChange}>
+      <Button
+        variant="ghost"
+        size="sm"
+        isIconOnly
+        aria-label="Edit recording settings"
+        className="icon-action"
+      >
+        <PencilIcon className="size-4" />
+      </Button>
+      <Modal.Backdrop
+        isDismissable={!isSaving}
+        isKeyboardDismissDisabled={isSaving}
+      >
+        <Modal.Container size="lg">
+          <Modal.Dialog>
+            <Modal.Header>
+              <Modal.Heading>Recording settings</Modal.Heading>
+            </Modal.Header>
+            <Modal.Body>
+              <p className="text-muted mb-3 text-sm break-words">
+                {subscription.name}
+              </p>
+              <RecordingFields
+                value={options}
+                onChange={setOptions}
+                isDisabled={isSaving}
+              />
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="ghost" slot="close" isDisabled={isSaving}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                isPending={isSaving}
+                onPress={handleSave}
+              >
+                Save
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+    </Modal>
+  );
+}
 
 export function SubscriptionsTable({
   subscriptions,
   isLoading,
   isSchedulerEnabled,
   onToggleEnabled,
+  onUpdateSettings,
   onSync,
   onDelete,
 }: SubscriptionsTableProps) {
@@ -61,7 +160,16 @@ export function SubscriptionsTable({
                   <ListMusicIcon className="text-muted size-5" />
                 </div>
               )}
-              {subscription.name}
+              <div>
+                {subscription.name}
+                <p className="text-muted text-xs">
+                  {subscription.recording_selection === "source"
+                    ? "Exact source"
+                    : "Official recording preferred"}
+                  {subscription.album_edition &&
+                    ` · ${subscription.album_edition}`}
+                </p>
+              </div>
             </div>
           );
         case "lastSynced":
@@ -87,6 +195,10 @@ export function SubscriptionsTable({
         case "actions":
           return (
             <div className="flex items-center gap-1">
+              <EditRecordingSettings
+                subscription={subscription}
+                onUpdateSettings={onUpdateSettings}
+              />
               <Button
                 variant="ghost"
                 size="sm"
@@ -111,7 +223,7 @@ export function SubscriptionsTable({
           );
       }
     },
-    [onToggleEnabled, onSync, onDelete],
+    [onToggleEnabled, onUpdateSettings, onSync, onDelete],
   );
 
   return (

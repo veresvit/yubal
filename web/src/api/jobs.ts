@@ -3,6 +3,7 @@ import type { components } from "./schema";
 
 export type Job = components["schemas"]["Job"];
 export type JobStatus = components["schemas"]["JobStatus"];
+export type CreateJobRequest = components["schemas"]["CreateJobRequest"];
 
 export type JobEvent =
   | components["schemas"]["SnapshotEvent"]
@@ -23,12 +24,9 @@ type CreateJobResult =
     };
 
 export async function createJob(
-  url: string,
-  maxItems?: number,
+  body: CreateJobRequest,
 ): Promise<CreateJobResult> {
-  const { data, error, response } = await api.POST("/jobs", {
-    body: { url, max_items: maxItems },
-  });
+  const { data, error, response } = await api.POST("/jobs", { body });
 
   if (error) {
     if (response.status === 409) {

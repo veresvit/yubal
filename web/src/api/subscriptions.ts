@@ -3,6 +3,8 @@ import { errorMessage } from "./errors";
 import type { components } from "./schema";
 
 export type Subscription = components["schemas"]["SubscriptionResponse"];
+export type SubscriptionCreate = components["schemas"]["SubscriptionCreate"];
+export type SubscriptionUpdate = components["schemas"]["SubscriptionUpdate"];
 export type SchedulerStatus = components["schemas"]["SchedulerStatus"];
 
 type AddSubscriptionResult =
@@ -20,12 +22,9 @@ export async function listSubscriptions(): Promise<Subscription[]> {
 }
 
 export async function addSubscription(
-  url: string,
-  maxItems?: number,
+  body: SubscriptionCreate,
 ): Promise<AddSubscriptionResult> {
-  const { data, error, response } = await api.POST("/subscriptions", {
-    body: { url, max_items: maxItems },
-  });
+  const { data, error, response } = await api.POST("/subscriptions", { body });
 
   if (error) {
     if (response.status === 409) {
@@ -42,7 +41,7 @@ export async function addSubscription(
 
 export async function updateSubscription(
   id: string,
-  updates: { enabled?: boolean },
+  updates: SubscriptionUpdate,
 ): Promise<Subscription | null> {
   const { data, error } = await api.PATCH("/subscriptions/{subscription_id}", {
     params: { path: { subscription_id: id } },

@@ -1,5 +1,7 @@
+import { isHomeServerRelease } from "@/lib/version";
 import { useEffect, useState } from "react";
 
+const CHECK_UPSTREAM = __IS_RELEASE__ && !isHomeServerRelease(__VERSION__);
 const CACHE_KEY = "yubal-version-check";
 const CACHE_DURATION_MS = 6 * 60 * 60 * 1000; // 6 hours
 
@@ -36,7 +38,7 @@ function compareVersions(current: string, latest: string): boolean {
 }
 
 function getCachedVersionInfo(): VersionInfo | null {
-  if (!__IS_RELEASE__) {
+  if (!CHECK_UPSTREAM) {
     return null;
   }
 
@@ -66,7 +68,7 @@ export function useVersionCheck(): { data: VersionInfo | null } {
   const [data, setData] = useState<VersionInfo | null>(getCachedVersionInfo);
 
   useEffect(() => {
-    if (!__IS_RELEASE__ || data !== null) {
+    if (!CHECK_UPSTREAM || data !== null) {
       return;
     }
 

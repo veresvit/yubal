@@ -1,4 +1,9 @@
 import { GithubIcon, KofiIcon } from "@/components/icons";
+import { isHomeServerRelease } from "@/lib/version";
+
+const versionUrl = isHomeServerRelease(__VERSION__)
+  ? `https://github.com/veresvit/yubal/tree/${__VERSION__}`
+  : `https://github.com/guillevc/yubal/${__IS_RELEASE__ ? `releases/tag/${__VERSION__}` : `commit/${__COMMIT_SHA__}`}`;
 
 export function Footer() {
   return (
@@ -47,7 +52,7 @@ export function Footer() {
           </a>
           {" · "}
           <a
-            href={`https://github.com/guillevc/yubal/${__IS_RELEASE__ ? `releases/tag/${__VERSION__}` : `commit/${__COMMIT_SHA__}`}`}
+            href={versionUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="hover:text-foreground hover:underline"
