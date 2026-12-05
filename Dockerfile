@@ -77,6 +77,7 @@ RUN chmod +x /entrypoint.sh
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
+    XDG_CACHE_HOME=/app/config/ytdlp \
     YUBAL_ROOT=/app \
     YUBAL_HOST=0.0.0.0 \
     YUBAL_PORT=8000
