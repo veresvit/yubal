@@ -18,6 +18,8 @@ web/dist
 
 # Data
 data
+config/
+**/cookies.txt
 beets/beets.db
 beets/beets_import.log
 beets/*.json
