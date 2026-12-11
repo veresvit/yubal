@@ -6,7 +6,7 @@ from fastapi import APIRouter, status
 
 from yubal_api.api.deps import SchedulerDep, SubscriptionServiceDep
 from yubal_api.api.exceptions import QueueFullError
-from yubal_api.db.subscription import SubscriptionType
+from yubal_api.db.subscription import SubscriptionFields, SubscriptionType
 from yubal_api.schemas.subscriptions import (
     SubscriptionCreate,
     SubscriptionListResponse,
@@ -75,7 +75,14 @@ def update_subscription(
     service: SubscriptionServiceDep,
 ) -> SubscriptionResponse:
     """Update a subscription."""
-    subscription = service.update(subscription_id, data.model_dump(exclude_unset=True))
+    fields: SubscriptionFields = {}
+    if data.enabled is not None:
+        fields["enabled"] = data.enabled
+    if "recording_selection" in data.model_fields_set:
+        fields["recording_selection"] = data.recording_selection
+    if "album_edition" in data.model_fields_set:
+        fields["album_edition"] = data.album_edition
+    subscription = service.update(subscription_id, fields)
     return SubscriptionResponse.model_validate(subscription)
 
 

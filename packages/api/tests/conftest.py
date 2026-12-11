@@ -25,8 +25,11 @@ from yubal_api.db.subscription_repository import SubscriptionRepository
 def engine() -> Generator[Engine, None, None]:
     """Create in-memory SQLite engine for tests."""
     engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    yield engine
+    try:
+        SQLModel.metadata.create_all(engine)
+        yield engine
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture

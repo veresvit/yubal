@@ -33,15 +33,15 @@ docker run --rm --entrypoint /bin/sh \
 
 Use the authenticated check only on a trusted local machine. The temporary cookie copy is removed with the container. Keep cookie exports outside the checkout and CI.
 
-After local acceptance, push the tested branch, check CI, and tag that commit `v0.10.0-hs.1`. The release workflow checks that the tag is on `homeserver`, reruns CI, validates the exact metadata-action tag, and smoke-tests the final amd64 image before publishing amd64 and arm64 manifests.
+After local acceptance, push the tested branch, check CI, and tag that commit `v0.11.0-hs.1`. The release workflow checks that the tag is on `homeserver`, reruns CI, validates the exact metadata-action tag, and smoke-tests the final amd64 image before publishing amd64 and arm64 manifests.
 
 ```sh
 git push origin homeserver
-git tag -a v0.10.0-hs.1 -m 'Yubal HomeServer 0.10.0-hs.1'
-git push origin refs/tags/v0.10.0-hs.1
+git tag -a v0.11.0-hs.1 -m 'Yubal HomeServer 0.11.0-hs.1'
+git push origin refs/tags/v0.11.0-hs.1
 ```
 
-Check the package visibility in GHCR after the first publish. If the package is private, configure TrueNAS with a credential that can pull it, or make the package public. Verify that a client with the same registry access as TrueNAS can pull `ghcr.io/veresvit/yubal:0.10.0-hs.1` for `linux/amd64`.
+Check the package visibility in GHCR after the first publish. If the package is private, configure TrueNAS with a credential that can pull it, or make the package public. Verify that a client with the same registry access as TrueNAS can pull `ghcr.io/veresvit/yubal:0.11.0-hs.1` for `linux/amd64`.
 
 The root `uv` Dependabot entry targets `homeserver`. GitHub reads Dependabot settings from the default branch. Install that configuration change on the default branch if it remains `master`. Dependency PRs go through CI and publication still requires a release tag.
 
@@ -55,7 +55,7 @@ The root `uv` Dependabot entry targets `homeserver`. GitHub reads Dependabot set
 
    ```diff
    -image: ghcr.io/guillevc/yubal:0.10.0
-   +image: ghcr.io/veresvit/yubal:0.10.0-hs.1
+   +image: ghcr.io/veresvit/yubal:0.11.0-hs.1
    ```
 
 6. Save the Custom App, start it if necessary, and verify that the WebUI opens, the subscription list loads, and the expected library is mounted.

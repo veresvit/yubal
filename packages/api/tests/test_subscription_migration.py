@@ -27,7 +27,7 @@ from yubal_api.settings import Settings
 
 
 def test_existing_subscriptions_migrate_and_persist_new_options(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     settings = Settings(root=tmp_path)
     monkeypatch.setattr("yubal_api.settings.get_settings", lambda: settings)
@@ -37,6 +37,7 @@ def test_existing_subscriptions_migrate_and_persist_new_options(
 
     legacy_id = uuid4()
     engine = create_db_engine(settings.db_path)
+    request.addfinalizer(engine.dispose)
     with engine.begin() as connection:
         connection.execute(
             text(
